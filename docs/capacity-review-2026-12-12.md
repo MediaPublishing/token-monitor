@@ -63,3 +63,25 @@ synthetic data, including a long account name and dark appearance.
 - `bash scripts/check-menu-bar-rendering.sh`: 514 native renders passed.
   Synthetic accounts only. No live sign-in, provider refresh, installed app,
   update service, release, production data or hosted CI was exercised.
+
+## Feature verification
+
+This branch builds on fix commit `dd533b733b17`. Apply the fix first. No new
+dependency, external notification, API key or permission is required. The
+capacity badge and menu tooltip identify the tightest primary session, weekly
+or monthly limit; the account connection state in Settings is unchanged.
+
+- Reproduce with `bash scripts/check-menu-bar-rendering.sh` on macOS. It
+  checks threshold, exhaustion, missing data, add-on, stale and retry cases
+  and writes `capacity-notices-{light,dark}.png` under
+  `.build/menu-bar-proof/images/`. Both native account views were inspected
+  at 488 pt light and 400 pt dark. The badge remained readable next to a
+  truncated account name. All 514 menu renders passed again.
+- A fresh dependency build ran out of disk space. Recompiled the feature
+  core and all test sources with swiftc and the same 26.5 SDK, reusing the
+  fix build's Swift Testing dependencies, fixture bundle and generated test
+  runner. `.build/feature-tests --testing-library swift-testing` passed 188
+  tests in 22 suites. Repeat the normal SwiftPM command above on a clean
+  machine with sufficient space before release. Native QA uses the production
+  SwiftUI row and status renderer with a synthetic model, not live providers
+  or a manual hover on the installed app.

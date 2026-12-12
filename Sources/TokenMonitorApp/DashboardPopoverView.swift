@@ -35,7 +35,8 @@ struct ServiceSectionView: View {
                     .lineLimit(1)
                     .help(status.accountName)
 
-                StateBadgeView(status: status.connectionStatus)
+                StateBadgeView(status: status.connectionStatus, notice: status.capacityNotice)
+                    .fixedSize()
 
                 Spacer()
 
@@ -177,6 +178,7 @@ struct ServiceSectionView: View {
 
 private struct StateBadgeView: View {
     let status: ServiceConnectionStatus
+    let notice: CapacityNotice?
 
     var body: some View {
         Text(label)
@@ -190,7 +192,7 @@ private struct StateBadgeView: View {
     private var label: String {
         switch status {
         case .healthy:
-            return "Healthy"
+            return notice?.label ?? "Healthy"
         case .refreshing:
             return "Refreshing"
         case .stale:
@@ -205,7 +207,12 @@ private struct StateBadgeView: View {
     private var color: Color {
         switch status {
         case .healthy:
-            return .green
+            switch notice {
+            case .unavailable: return .secondary
+            case .low: return .orange
+            case .exhausted: return .red
+            case nil: return .green
+            }
         case .refreshing:
             return .blue
         case .stale:

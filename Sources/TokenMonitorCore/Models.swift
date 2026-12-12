@@ -339,6 +339,44 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
 
         return progress
     }
+
+    fileprivate var primaryLimitNotice: CapacityNotice? {
+        // A model-specific allowance is not evidence of an account-wide limit.
+        let windows: [(CapacityNotice.Window, String)]
+        switch service {
+        case .chatGPT: windows = [(.session, "five-hour-limit"), (.weekly, "weekly-limit")]
+        case .claude: windows = [(.session, "current-session"), (.weekly, "weekly-all-models")]
+        case .openCodeGo: windows = [(.session, "rolling-usage"), (.weekly, "weekly-usage"), (.monthly, "monthly-usage")]
+        }
+        var lowest: (window: CapacityNotice.Window, remaining: Double)?
+        for (window, key) in windows {
+            guard let score = remainingScore(for: key), (0...1).contains(score) else { continue }
+            if score < (lowest?.remaining ?? .infinity) {
+                lowest = (window, score)
+            }
+        }
+        guard let lowest else { return .unavailable }
+        guard lowest.remaining < 0.25 else { return nil }
+        return lowest.remaining == 0 ? .exhausted(lowest.window) : .low(lowest.window)
+    }
+}
+
+public enum CapacityNotice: Equatable, Sendable {
+    public enum Window: String, Sendable {
+        case session = "Session", weekly = "Weekly", monthly = "Monthly"
+    }
+
+    case unavailable
+    case low(Window)
+    case exhausted(Window)
+
+    public var label: String {
+        switch self {
+        case .unavailable: "Limits unknown"
+        case .low(let window): "\(window.rawValue) low"
+        case .exhausted(let window): "\(window.rawValue) exhausted"
+        }
+    }
 }
 
 public enum UsageParseError: Error, Equatable, Sendable {
@@ -402,6 +440,12 @@ public struct ServiceStatus: Equatable, Sendable {
         case .failed, .idle:
             return snapshot == nil ? .error : .stale
         }
+    }
+
+    public var capacityNotice: CapacityNotice? {
+        guard connectionStatus == .healthy else { return nil }
+        guard let snapshot, snapshot.service == service else { return .unavailable }
+        return snapshot.primaryLimitNotice
     }
 
     public var lastSuccessfulRefresh: Date? {

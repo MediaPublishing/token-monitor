@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import TokenMonitorCore
 
 private struct ProofAccounts: AccountPersisting {
@@ -9,6 +10,62 @@ private struct ProofAccounts: AccountPersisting {
 }
 
 @main @MainActor struct MenuBarRenderingProof {
+    static func checkCapacityNotices(model: AppModel, output: URL) throws {
+        let now = Date()
+        func row(_ service: ServiceKind, _ values: [(String, Double)]) -> ServiceStatus {
+            let metrics = values.map { key, score in
+                UsageMetric(key: key, title: key, valueText: "\(Int((score * 100).rounded()))% remaining",
+                            subtitle: "Reset: Mon 11:00", progress: score, style: .progress)
+            }
+            let snapshot = ServiceSnapshot(service: service, capturedAt: now, pageTitle: "Synthetic", url: "",
+                                           metrics: metrics, quotaAvailability: metrics.isEmpty ? .notReported : nil)
+            return ServiceStatus(service: service, snapshot: snapshot, refreshState: .success(lastSuccess: now))
+        }
+        var empty = row(.claude, [("current-session", 1), ("weekly-all-models", 0)])
+        empty.accountName = "Claude · Synthetic account with a deliberately long name"
+        let low = row(.chatGPT, [("five-hour-limit", 0.07), ("weekly-limit", 0.81)])
+        let unknown = row(.claude, [])
+        let normal = row(.openCodeGo, [("weekly-usage", 0.25)])
+        var cached = normal
+        cached.refreshState = .stale(lastSuccess: now, message: "Refresh timed out")
+        precondition(empty.capacityNotice == .exhausted(.weekly))
+        precondition(low.capacityNotice == .low(.session))
+        precondition(unknown.capacityNotice == .unavailable)
+        precondition(normal.capacityNotice == nil && cached.capacityNotice == nil)
+        precondition(row(.openCodeGo, [("monthly-usage", 0.249)]).capacityNotice == .low(.monthly))
+        precondition(row(.claude, [("weekly-all-models", 0.7), ("weekly-fable", 0)]).capacityNotice == nil)
+        precondition(row(.chatGPT, [("spark-weekly-limit", 0)]).capacityNotice == .unavailable)
+        var retry = low
+        retry.refreshState = .refreshing(trigger: .manual)
+        precondition(retry.capacityNotice == nil)
+        retry.refreshState = .stale(lastSuccess: now, message: "Retry")
+        precondition(retry.capacityNotice == nil)
+
+        let rows = [empty, low, unknown, normal, cached]
+        for (name, width, dark) in [("light", 488.0, false), ("dark", 400.0, true)] {
+            let content = VStack(spacing: 0) {
+                ForEach(rows.indices, id: \.self) { index in
+                    ServiceSectionView(status: rows[index])
+                }
+            }.padding(10).environmentObject(model).frame(width: width)
+                .fixedSize(horizontal: false, vertical: true).background(Color(nsColor: .windowBackgroundColor))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let view = NSHostingView(rootView: content)
+            window.contentView = view
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            window.setContentSize(view.fittingSize)
+            view.layoutSubtreeIfNeeded()
+            precondition(abs(view.bounds.width - width) < 1 && view.bounds.height > 300)
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(
+                to: output.appendingPathComponent("capacity-notices-\(name).png"))
+        }
+        print("PASS: capacity warning boundaries, scopes, missing limits, stale and retry states")
+    }
+
     static func main() throws {
         guard let domain = Bundle.main.bundleIdentifier, domain.hasSuffix(".menu-bar-proof") else {
             fatalError("Only run inside the isolated menu-bar-proof bundle")
@@ -54,6 +111,7 @@ private struct ProofAccounts: AccountPersisting {
         let model = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                              analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         let renderer = AppDelegate(model: model)
+        try checkCapacityNotices(model: model, output: output)
         precondition(!model.isRefreshing)
         precondition(model.statusMenuAccountArrangement == .compact)
         var records: [[String: Any]] = []

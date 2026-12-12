@@ -513,7 +513,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model.statusMenuAccountArrangement == .byAccount
                     ? "Column \($0.column + 1)" : "\($0.column + 1).\($0.row + 1)"
             } ?? "+"
-            return "\(location) \(name): \(capacity), \(model.stateDescription(for: status))"
+            let notice = status.capacityNotice.map { "\($0.label) · " } ?? ""
+            return "\(location) \(name): \(notice)\(capacity), \(model.stateDescription(for: status))"
         }
         let limitDescription = model.statusMenuLimitDisplay == .both
             ? "Menu bar: Session / Total" + (model.statusMenuAccountArrangement == .byAccount ? " (top / bottom per account)" : "")
