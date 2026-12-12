@@ -69,7 +69,7 @@ struct ServiceSectionView: View {
             if let snapshot = status.snapshot, !visibleMetrics(from: snapshot).isEmpty {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(visibleMetrics(from: snapshot)) { metric in
-                        MetricCardView(metric: metric)
+                        MetricCardView(metric: metric, isCurrent: status.connectionStatus == .healthy)
                     }
                 }
                 if status.service == .chatGPT {
@@ -220,6 +220,7 @@ private struct StateBadgeView: View {
 
 private struct MetricCardView: View {
     let metric: UsageMetric
+    let isCurrent: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -290,6 +291,7 @@ private struct MetricCardView: View {
     }
 
     private var tintColor: Color {
+        guard isCurrent else { return .secondary }
         guard let progress = availableProgress else {
             return .blue
         }

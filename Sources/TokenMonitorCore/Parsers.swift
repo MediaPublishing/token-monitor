@@ -702,14 +702,8 @@ private func claudeMoneyValues(in text: String) -> [String] {
 }
 
 private func isUsageUsedValue(_ text: String) -> Bool {
-    let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    let patterns = [
-        #"\d+(?:[.,]\d+)?\s*%\s*used"#,
-        #"\d+(?:[.,]\d+)?\s*%\s*(genutzt|verwendet|verbraucht)"#
-    ]
-    return patterns.contains { pattern in
-        normalized.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
-    }
+    guard text.contains("%"), let value = normalizedProgressValue(text) else { return false }
+    return value.hasSuffix("% used") && percentage(from: text) == percentage(from: value)
 }
 
 private func isResetLine(_ text: String) -> Bool {
@@ -759,8 +753,9 @@ private func firstClaudeLimitLine(after index: Int, in lines: [String], matching
     let headings = [
         "Current session", "Aktuelle Sitzung", "Sitzung",
         "All models", "Alle Modelle", "This week", "Diese Woche",
-        "Sonnet only", "Nur Sonnet", "Fable", "Fable this week", "Fable diese Woche",
-        "Claude Design", "Extra usage", "Usage credits", "Zusätzliche Nutzung"
+        "Sonnet", "Sonnet only", "Nur Sonnet", "Opus", "Opus only", "Nur Opus",
+        "Fable", "Fable this week", "Fable diese Woche", "Claude Design",
+        "Extra usage", "Usage credits", "Zusätzliche Nutzung", "Zusätzliche Verwendung", "Nutzungsguthaben"
     ]
     guard index + 1 < lines.endIndex else { return nil }
     for line in lines[(index + 1)...] {
@@ -772,6 +767,9 @@ private func firstClaudeLimitLine(after index: Int, in lines: [String], matching
     return nil
 }
 
+// Never recover a positive suffix from a negative or malformed counter.
+private let quotaNumber = #"(?<![\d.,+−-])\d+(?:[.,]\d+)?"#
+
 private func normalizedProgressValue(_ text: String) -> String? {
     let normalized = text
         .replacingOccurrences(of: "\n", with: " ")
@@ -779,8 +777,8 @@ private func normalizedProgressValue(_ text: String) -> String? {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 
     let patterns = [
-        #"(\d+(?:[.,]\d+)?)\s*%\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)"#,
-        #"(\d+(?:[.,]\d+)?)\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)"#
+        #"(\#(quotaNumber))\s*%\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)\b"#,
+        #"(\#(quotaNumber))\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)\b"#
     ]
 
     for pattern in patterns {
@@ -795,6 +793,7 @@ private func normalizedProgressValue(_ text: String) -> String? {
         }
 
         let value = normalized[valueRange]
+        guard percentage(from: "\(value)%") != nil else { return nil }
         let status = normalized[statusRange].lowercased()
         let remainingStatuses = ["remaining", "left", "verbleibend", "übrig"]
         return "\(value)% \(remainingStatuses.contains(status) ? "remaining" : "used")"
@@ -810,7 +809,7 @@ private func normalizedOpenCodeGoPercentage(_ text: String) -> String? {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 
     guard let range = normalized.range(
-        of: #"(\d+(?:[.,]\d+)?)\s*%"#,
+        of: quotaNumber + #"\s*%"#,
         options: .regularExpression
     ) else {
         return nil
@@ -820,10 +819,9 @@ private func normalizedOpenCodeGoPercentage(_ text: String) -> String? {
         .replacingOccurrences(of: " ", with: "")
         .replacingOccurrences(of: ",", with: ".")
 
-    if normalized.localizedCaseInsensitiveContains("remaining") {
-        return "\(value) remaining"
-    }
-
+    // Bare OpenCode meters report usage; an explicit direction takes precedence.
+    if let directed = normalizedProgressValue(normalized) { return directed }
+    if normalized.localizedCaseInsensitiveContains("remaining") { return "\(value) remaining" }
     return "\(value) used"
 }
 
@@ -904,14 +902,14 @@ private func remainingProgress(fromUsedText valueText: String) -> Double? {
 }
 
 private func percentage(from valueText: String) -> Double? {
-    guard let range = valueText.range(of: #"(\d+(?:[.,]\d+)?)\s*%"#, options: .regularExpression) else {
+    guard let range = valueText.range(of: quotaNumber + #"\s*%"#, options: .regularExpression) else {
         return nil
     }
 
     let numberText = String(valueText[range])
         .replacingOccurrences(of: "%", with: "")
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Double(numberText.replacingOccurrences(of: ",", with: ".")) else {
+    guard let value = Double(numberText.replacingOccurrences(of: ",", with: ".")), (0...100).contains(value) else {
         return nil
     }
 

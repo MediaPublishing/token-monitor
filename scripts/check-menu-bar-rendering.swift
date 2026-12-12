@@ -8,11 +8,6 @@ private struct ProofAccounts: AccountPersisting {
     func saveAccounts(_ accounts: [MonitoredAccount]) throws { }
 }
 
-private struct ProofSnapshots: SnapshotPersisting {
-    func loadSnapshots() throws -> [ServiceKind: ServiceSnapshot] { [:] }
-    func saveSnapshots(_ snapshots: [ServiceKind: ServiceSnapshot]) throws { }
-}
-
 @main @MainActor struct MenuBarRenderingProof {
     static func main() throws {
         guard let domain = Bundle.main.bundleIdentifier, domain.hasSuffix(".menu-bar-proof") else {
@@ -28,7 +23,10 @@ private struct ProofSnapshots: SnapshotPersisting {
         defaults.set(false, forKey: "statusMenuShowsPercentages")
         defaults.set(true, forKey: "statusMenuUsesColor")
         defaults.set("total", forKey: "statusMenuLimitDisplay")
-        defaults.removeObject(forKey: "statusMenuAccountArrangement")
+        defaults.set("compact", forKey: "statusMenuAccountArrangement")
+        defaults.set(false, forKey: "debugModeEnabled")
+        // Keep AppModel's diagnostics directory inside this synthetic QA run.
+        let proofStore = FileSnapshotStore(directoryURL: output.appendingPathComponent(UUID().uuidString))
 
         func snapshot(_ service: ServiceKind, session: Double, total: Double) -> ServiceSnapshot {
             let keys = service == .claude ? ["current-session", "weekly-all-models"] : ["five-hour-limit", "weekly-limit"]
@@ -53,7 +51,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         let analyticsDefaults = UserDefaults(suiteName: domain + ".analytics")!
         analyticsDefaults.set(false, forKey: "projectAnalyticsEnabled")
         let proofAccounts = ProofAccounts(accounts: [chatGPT, primary, second] + extras)
-        let model = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let model = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                              analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         let renderer = AppDelegate(model: model)
         precondition(!model.isRefreshing)
@@ -126,12 +124,12 @@ private struct ProofSnapshots: SnapshotPersisting {
         precondition(updatedImage?.size.width == 52 && updatedImage?.size.height == 16)
         precondition(model.menuBarAccountSelection == selectionBeforeLayoutChange && !model.isRefreshing)
         _ = try render("two-by-provider-without-refresh")
-        let restored = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let restored = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                 analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(restored.statusMenuAccountArrangement == .byProvider)
         precondition(restored.statusMenuAccountLayout.columnCount == 2 && restored.statusMenuAccountLayout.rowCount == 1)
         defaults.set("unknown", forKey: "statusMenuAccountArrangement")
-        let invalidPreference = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let invalidPreference = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                          analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(invalidPreference.statusMenuAccountArrangement == .compact)
         model.setStatusMenuAccountArrangement(.compact)
@@ -169,7 +167,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         precondition(updatedImage?.size.width == 176)
         precondition(model.menuBarAccountSelection == selectionBeforeLimitChange && !model.isRefreshing)
         let accountImage = try render("patrick-by-account-both", dark: true)
-        let restoredAccountLayout = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let restoredAccountLayout = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                             analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(restoredAccountLayout.statusMenuAccountArrangement == .byAccount)
         precondition(restoredAccountLayout.statusMenuAccountLayout.columnCount == 3)
@@ -229,7 +227,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         precondition(model.statusMenuAccounts.count == 3)
 
         defaults.set(true, forKey: "openCodeGoEnabled")
-        let threeProviders = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let threeProviders = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                      analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(threeProviders.statusMenuAccounts.count == 4)
         precondition(threeProviders.statusMenuAccountLayout.rowCount == 2)
@@ -257,7 +255,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         var partialChatGPT = chatGPT
         partialChatGPT.snapshot = ServiceSnapshot(service: .chatGPT, capturedAt: .now, pageTitle: "Synthetic partial limits",
             url: ServiceKind.chatGPT.usageURL.absoluteString, metrics: chatGPT.snapshot!.metrics.filter { $0.key == "weekly-limit" })
-        let partialModel = AppModel(snapshotStore: ProofSnapshots(), accountStore: ProofAccounts(accounts: [partialChatGPT, primary, second]),
+        let partialModel = AppModel(snapshotStore: proofStore, accountStore: ProofAccounts(accounts: [partialChatGPT, primary, second]),
                                     analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(partialModel.statusMenuScores(for: chatGPT.id).session == nil)
         precondition(partialModel.statusMenuScores(for: chatGPT.id).total == 0.99)
@@ -274,7 +272,7 @@ private struct ProofSnapshots: SnapshotPersisting {
             url: ServiceKind.claude.usageURL.absoluteString,
             metrics: second.snapshot!.metrics.filter { $0.key == "weekly-all-models" })
         defaults.set(false, forKey: "openCodeGoEnabled")
-        let ultraModel = AppModel(snapshotStore: ProofSnapshots(), accountStore: ProofAccounts(accounts: [chatGPT, primary, ultra]),
+        let ultraModel = AppModel(snapshotStore: proofStore, accountStore: ProofAccounts(accounts: [chatGPT, primary, ultra]),
                                   analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         ultraModel.hideMenuBarAccount(chatGPT.id, for: .chatGPT)
         ultraModel.setMenuBarAccount(primary.id, for: .claude)
@@ -324,7 +322,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         defaults.set([ServiceKind.chatGPT.rawValue: [],
                       ServiceKind.claude.rawValue: [primary.id.uuidString, second.id.uuidString]], forKey: "menuBarSelectionIDs")
         defaults.set(false, forKey: "openCodeGoEnabled")
-        let claudeOnly = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let claudeOnly = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                   analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         claudeOnly.setStatusMenuAccountArrangement(.byAccount)
         claudeOnly.setStatusMenuLimitDisplay(.both)
@@ -348,7 +346,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         let emptyIcon = claudeRenderer.makeCapacityStatusImage(for: NSAppearance(named: .darkAqua))!
         precondition(emptyIcon.size == NSSize(width: 16, height: 16) && emptyIcon.isTemplate)
         precondition(emptyIcon.tiffRepresentation?.isEmpty == false)
-        let hiddenRestored = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let hiddenRestored = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                      analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(hiddenRestored.statusMenuAccounts.isEmpty)
         precondition(hiddenRestored.dashboardState.services.contains { $0.accountID == chatGPT.id })

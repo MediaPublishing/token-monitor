@@ -479,10 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         case .authRequired:
             return .systemYellow
         case .refreshing:
-            if score >= 0.75 { return .systemGreen }
-            if score >= 0.5 { return .systemMint }
-            if score >= 0.25 { return .systemOrange }
-            return .systemRed
+            return .systemBlue
         case .stale:
             return score > 0.5 ? .systemOrange : .systemRed
         case .healthy:
