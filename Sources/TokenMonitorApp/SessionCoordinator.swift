@@ -13,10 +13,11 @@ final class SessionCoordinator {
     }
 
     private static func makeController(for account: MonitoredAccount, diagnosticsStore: DiagnosticsStore) -> ServiceSessionController {
-        let dataStore = account.isPrimary ? WKWebsiteDataStore.default() : WKWebsiteDataStore(forIdentifier: account.id)
+        let isolated = !account.isPrimary || account.service.isUsageDashboard
+        let dataStore = isolated ? WKWebsiteDataStore(forIdentifier: account.id) : WKWebsiteDataStore.default()
         return ServiceSessionController(service: account.service, diagnosticsStore: diagnosticsStore,
                                         lastSnapshot: account.snapshot, dataStore: dataStore,
-                                        isolatedAccount: !account.isPrimary, accountID: account.id)
+                                        isolatedAccount: isolated, accountID: account.id)
     }
 
     func add(_ account: MonitoredAccount, diagnosticsStore: DiagnosticsStore) {

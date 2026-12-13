@@ -4,6 +4,58 @@ public protocol UsageParsing: Sendable {
     func parse(extract: ServicePageExtract, now: Date) throws -> ServiceSnapshot
 }
 
+/// Only quota cards from a verified dashboard. Never treat an unlabeled progress
+/// meter, a credit balance or chat text as a percentage of a subscription.
+public struct DashboardUsageParser: UsageParsing {
+    let service: ServiceKind
+    public init(service: ServiceKind) { self.service = service }
+
+    public func parse(extract: ServicePageExtract, now: Date) throws -> ServiceSnapshot {
+        guard service.isUsageDashboard, extract.service == service,
+              let url = URL(string: extract.url), url.scheme == "https", url.host == service.usageURL.host,
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              service != .grok || GrokUsagePage(url) == .dashboard else {
+            throw UsageParseError.authRequired(service.loginRequiredMessage)
+        }
+        let invalid = UsageParseError.unsupportedLayout(service == .grok
+            ? "Could not read Weekly included usage in Grok. Reopen Usage & Billing."
+            : "Open \(service.displayName) usage limits, then click Read usage.")
+        let lines = normalizedLines(from: extract.bodyText)
+        var metrics: [UsageMetric] = []
+        var headings = [
+            ("five-hour-limit", "5 hour", #"^(?:5[- ]hour|five[- ]hour|5[- ]stunden)(?:[- ](?:usage|limit|nutzung|nutzungslimit|window)){0,2}$"#),
+            ("weekly-limit", service == .grok ? "Shared weekly" : "Weekly", #"^(?:shared weekly|weekly shared|weekly|wöchentlich(?:es|e)?|wochenlimit)(?:[- ](?:usage|limit|pool|nutzung|nutzungslimit|window)){0,2}$"#)
+        ]
+        if service == .grok {
+            headings.append(("weekly-limit", "Shared weekly", #"^weekly included usage$"#))
+        }
+        for (index, title) in lines.enumerated() {
+            guard let (key, label, _) = headings.first(where: {
+                title.lowercased().range(of: $0.2, options: .regularExpression) != nil
+            }) else { continue }
+            var reading: String?
+            var reset: String?
+            for line in lines.dropFirst(index + 1).prefix(service == .grok ? 8 : 3) {
+                if service == .grok, reading != nil,
+                   line.range(of: #"^(?:Grok(?: Bot| Build)?|Cursor)\s+\d{1,3}(?:[.,]\d+)?\s*%$"#, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                if isResetLine(line) { reset = line; continue }
+                guard line.range(of: #"^\d{1,3}([.,]\d+)?\s*%\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+                      let value = normalizedProgressValue(line) else { break }
+                guard reading == nil else { throw invalid }
+                reading = value
+            }
+            guard let reading, let progress = percentage(from: reading) else { continue }
+            let metric = UsageMetric(key: key, title: label, valueText: reading, subtitle: reset, progress: progress, style: .progress)
+            if let existing = metrics.first(where: { $0.key == key }) {
+                guard existing == metric else { throw invalid }
+            } else { metrics.append(metric) }
+        }
+        guard !metrics.isEmpty else { throw invalid }
+        return ServiceSnapshot(service: service, capturedAt: now, pageTitle: "Usage",
+                               url: service.usageURL.absoluteString, metrics: metrics)
+    }
+}
+
 public struct ClaudeUsageParser: UsageParsing {
     public init() {}
 
@@ -148,7 +200,8 @@ public struct ClaudeUsageParser: UsageParsing {
             capturedAt: now,
             pageTitle: extract.pageTitle,
             url: extract.url,
-            metrics: metrics
+            metrics: metrics,
+            bankedResets: BankedResetParser.parse(extract, now: now)
         )
     }
 }
@@ -754,7 +807,7 @@ private func firstClaudeLimitLine(after index: Int, in lines: [String], matching
         "Current session", "Aktuelle Sitzung", "Sitzung",
         "All models", "Alle Modelle", "This week", "Diese Woche",
         "Sonnet", "Sonnet only", "Nur Sonnet", "Opus", "Opus only", "Nur Opus",
-        "Fable", "Fable this week", "Fable diese Woche", "Claude Design",
+        "Fable", "Fable this week", "Fable diese Woche", "Claude Design", "Limit resets", "Limit-Resets",
         "Extra usage", "Usage credits", "Zusätzliche Nutzung", "Zusätzliche Verwendung", "Nutzungsguthaben"
     ]
     guard index + 1 < lines.endIndex else { return nil }

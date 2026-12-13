@@ -35,6 +35,32 @@ import WebKit
 
 }
 
+@MainActor final class GrokFixtureView: WKWebView {
+    var requests: [URL] = []
+    var repeatRedirect = true
+
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        guard let url = request.url else { return nil }
+        requests.append(url)
+        guard url == ServiceKind.grok.usageURL else { return nil }
+        if repeatRedirect { return feed() }
+        return loadHTMLString("""
+            <div><a href="/dashboard/usage" onclick="event.preventDefault();document.querySelector('#teaser').hidden=true;document.querySelector('#usage').hidden=false">Usage &amp; Billing</a></div>
+            <div id="teaser"><div>Weekly included usage</div><p>Resets Dec 19, 2026 (UTC)</p></div>
+            <div id="usage" hidden><h1>Usage &amp; Billing</h1>
+              <div><div>Weekly included usage</div><button>Upgrade</button>
+                <div><span>1</span><span>%</span><span>used</span></div>
+                <div>Grok Bot 1%</div><div>Resets Dec 19, 2026 (UTC)</div></div>
+              <div>Additional usage<br>$0.00 used this month<br>Resets Jan 1, 2027 (UTC)<br>Buy credits</div>
+            </div>
+            """, baseURL: url)
+    }
+
+    @discardableResult func feed() -> WKNavigation? {
+        loadHTMLString("<main>Usage<br>Weekly<br>22% used</main>", baseURL: URL(string: "https://x.com/home"))
+    }
+}
+
 @MainActor final class RecoveryProof: NSObject, NSApplicationDelegate {
     final class Fixtures {
         var views: [FixtureWebView] = []
@@ -69,8 +95,147 @@ import WebKit
         }
     }
 
+    func checkGrokConnection() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = GrokFixtureView(frame: NSRect(x: 0, y: 0, width: 900, height: 600), configuration: configuration)
+        var connections = 0
+        let login = ServiceLoginWindowController(service: .grok, dataStore: configuration.websiteDataStore,
+            onAuthenticated: { connections += 1 }, webViewFactory: { _ in view })
+        view.loadHTMLString("<p>Sign in</p>", baseURL: URL(string: "https://x.com/i/flow/login"))
+        try await Task.sleep(for: .seconds(2))
+        check(view.requests.isEmpty && connections == 0, "Grok leaves sign-in untouched")
+        view.feed()
+        try await Task.sleep(for: .seconds(4))
+        check(view.requests == [ServiceKind.grok.usageURL] && connections == 0, "X feed returns once and never counts as usage")
+        func findButton(_ root: NSView) -> NSButton? {
+            if let button = root as? NSButton, button.title == "Open Grok dashboard" { return button }
+            for child in root.subviews {
+                if let button = findButton(child) { return button }
+            }
+            return nil
+        }
+        let button = findButton(login.window!.contentView!)
+        check(button != nil, "X fallback offers an explicit return to Grok")
+        login.window?.contentView?.layoutSubtreeIfNeeded()
+        if let banner = button?.superview,
+           let bitmap = banner.bitmapImageRepForCachingDisplay(in: banner.bounds) {
+            banner.cacheDisplay(in: banner.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("grok-return.png"))
+        }
+        view.repeatRedirect = false
+        button?.performClick(nil)
+        for _ in 0..<60 where connections == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        check(view.requests.count == 2 && connections == 1, "Open Grok dashboard selects Usage and connects exactly once")
+        let payload = try await login.evaluateJavaScript(extractionScript(for: .grok))
+        let extract = try JSONDecoder().decode(ServicePageExtract.self, from: Data(payload.utf8))
+        let snapshot = try? DashboardUsageParser(service: .grok).parse(extract: extract, now: .now)
+        check(snapshot?.statusMenuTotalScore == 0.99, "Grok handoff reports 99% remaining, not feed percentages")
+        check(snapshot?.metrics.first?.subtitle == "Resets Dec 19, 2026 (UTC)", "Grok keeps weekly reset past the product split")
+        check(!extract.bodyText.contains("Jan 1") && !extract.bodyText.contains("Buy credits"), "monthly charges excluded from extraction")
+        login.finishAuthenticationRead()
+        login.prepareForAuthentication(onAuthenticated: { connections += 1 }, onDismissed: {})
+        view.feed()
+        try await Task.sleep(for: .milliseconds(500))
+        _ = login.windowShouldClose(login.window!)
+        try await Task.sleep(for: .seconds(2))
+        check(view.requests.count == 2 && connections == 1, "closing cancels X return and pending usage checks")
+    }
+
+    func checkResetPages() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 900), configuration: configuration)
+        func load(_ service: ServiceKind, _ html: String) async throws {
+            view.loadHTMLString("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'\">" + html,
+                                baseURL: service.usageURL)
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(30))
+                if !view.isLoading { return }
+            }
+            throw URLError(.timedOut)
+        }
+        func read(_ service: ServiceKind) async throws -> ServicePageExtract {
+            let payload = try await view.evaluateJavaScript(extractionScript(for: service)) as! String
+            return try JSONDecoder().decode(ServicePageExtract.self, from: Data(payload.utf8))
+        }
+        for service in [ServiceKind.gemini, .grok] {
+            try await load(service, "<main><user-query>Usage limits<br>Weekly<br>99% used</user-query></main>")
+            check(try await read(service).bodyText.isEmpty, "\(service) ignores chat content")
+            try await load(service, "<main><section><h1>Usage limits</h1><h2>Weekly</h2><p>20% used</p><p>Resets Fri 5:00 AM</p></section></main>")
+            let extract = try await read(service)
+            let snapshot = try? DashboardUsageParser(service: service).parse(extract: extract, now: .now)
+            check(snapshot?.statusMenuTotalScore == 0.8, "\(service) renders only the weekly reading")
+            check(snapshot?.metrics.first?.displaySubtitle == "Reset: Fri 05:00", "\(service) extracts refill time")
+        }
+        try await load(.grok, "<div><span>Weekly included usage</span><p>1% used</p><p>30% used</p></div>")
+        check(try await read(.grok).bodyText.isEmpty, "ambiguous Grok card is not a valid quota")
+        try await load(.grok, "<div><span>Weekly included usage</span><p>Grok Bot 1%</p></div><div>Additional usage<br>33% used</div>")
+        check(try await read(.grok).bodyText.isEmpty, "no borrowing the product or monthly value")
+        for service in [ServiceKind.chatGPT, .claude] {
+            let claude = service == .claude
+            let heading = claude ? "Limit resets" : "Usage limit resets"
+            let title = claude ? "Weekly reset" : "Full reset"
+            let action = claude ? "Reset for free" : "Use reset"
+            let expiry = "Expires " + Date().addingTimeInterval(240).ISO8601Format()
+            let usage = claude ? "<p>All models</p><p>Resets Fri 4:00 AM</p><p>90% used</p>" : "<p>Weekly limit</p><p>10% left</p>"
+            let html = """
+            <main>\(usage)<h2>\(heading)</h2>
+            <section><p>\(title)</p><p>\(expiry)</p>
+            <button onclick="document.getElementById('confirm').showModal()">\(action)</button></section></main>
+            <dialog id="confirm"><p>\(title)</p><button onclick="document.body.textContent='confirmed'">\(action)</button></dialog>
+            """
+            try await load(service, html)
+            let extract = try await read(service)
+            let parser: any UsageParsing = claude ? ClaudeUsageParser() : ChatGPTUsageParser()
+            let snapshot = try parser.parse(extract: extract, now: .now)
+            check(ResetRedemption.candidate(snapshot, now: .now) != nil, "\(service) extracts the free offer")
+            let defaults = UserDefaults.standard
+            let automation = ResetAutomation(defaults: defaults)
+            let id = UUID()
+            automation.setEnabled(false)
+            await automation.check(snapshot, id: id, webView: view)
+            check(try await view.evaluateJavaScript("document.querySelector('dialog').open") as? Bool == false, "disabled: no click")
+            automation.setEnabled(true)
+            for bad in [html.replacingOccurrences(of: title, with: "Other reset"),
+                        html.replacingOccurrences(of: expiry, with: "Expires tomorrow"),
+                        html.replacingOccurrences(of: action, with: "Buy instant reset"),
+                        html.replacingOccurrences(of: "<section>", with: "<section>$10"),
+                        html.replacingOccurrences(of: "<button ", with: "<button disabled ")] {
+                try await load(service, bad)
+                await automation.check(snapshot, id: id, webView: view)
+                check(try await view.evaluateJavaScript("document.querySelector('dialog')?.open") as? Bool == false,
+                      "\(service) refuses mismatched, paid or disabled reset")
+            }
+            for contents in ["10 USD<p>\(title)</p>", "Expires tomorrow<p>\(title)</p>",
+                             "<p>Fable reset</p><p>\(expiry)</p>", "<p>\(title)</p><p>Fable reset</p>",
+                             "<p>Not a \(title)</p>", "<p>\(title)</p><p>\(expiry)</p><p>Expires tomorrow</p>"] {
+                let dialog = "<dialog id=\"confirm\">"
+                try await load(service, html.replacingOccurrences(of: dialog + "<p>\(title)</p>", with: dialog + contents))
+                let another = ResetAutomation(defaults: defaults)
+                await another.check(snapshot, id: UUID(), webView: view)
+                check(try await view.evaluateJavaScript("document.querySelector('dialog')?.open") as? Bool == true,
+                      "\(service) refuses a changed or paid confirmation")
+            }
+            try await load(service, html)
+            await automation.check(snapshot, id: id, webView: view)
+            check(try await view.evaluateJavaScript("document.body.innerText") as? String == "confirmed",
+                  "\(service) opens and confirms exact free reset in local fixture")
+            check(automation.needsVerification(id), "requests new inventory")
+            await automation.check(snapshot, id: id, webView: view)
+            check(automation.messages[id]?.contains("not confirmed") == true, "unchanged inventory never reports success")
+            try await load(service, html)
+            await ResetAutomation(defaults: defaults).check(snapshot, id: id, webView: view)
+            check(try await view.evaluateJavaScript("document.querySelector('dialog').open") as? Bool == false, "no second click after restart")
+            automation.setEnabled(false)
+        }
+    }
+
     func run() async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try await checkGrokConnection()
+        try await checkResetPages()
+        if CommandLine.arguments.contains("--dashboards-only") { return }
         let diagnostics = DiagnosticsStore(baseDirectory: output, isEnabled: true)
         let store = WKWebsiteDataStore.nonPersistent()
         let fixtures = Fixtures()

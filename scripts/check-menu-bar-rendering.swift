@@ -31,6 +31,8 @@ private struct ProofAccounts: AccountPersisting {
         precondition(empty.capacityNotice == .exhausted(.weekly))
         precondition(low.capacityNotice == .low(.session))
         precondition(unknown.capacityNotice == .unavailable)
+        precondition(empty.capacityNotice?.displayColor == .red && low.capacityNotice?.displayColor == .orange)
+        precondition(unknown.capacityNotice?.displayColor == .secondary)
         precondition(normal.capacityNotice == nil && cached.capacityNotice == nil)
         precondition(row(.openCodeGo, [("monthly-usage", 0.249)]).capacityNotice == .low(.monthly))
         precondition(row(.claude, [("weekly-all-models", 0.7), ("weekly-fable", 0)]).capacityNotice == nil)
@@ -41,7 +43,18 @@ private struct ProofAccounts: AccountPersisting {
         retry.refreshState = .stale(lastSuccess: now, message: "Retry")
         precondition(retry.capacityNotice == nil)
 
-        let rows = [empty, low, unknown, normal, cached]
+        var state = DashboardState(services: [low, normal])
+        DashboardReducer.reduce(&state, event: .service(.openCodeGo, .authRequired(message: "Please sign in")))
+        for minute in [10, 5, 0] {
+            let snapshot = ServiceSnapshot(service: .chatGPT, capturedAt: now.addingTimeInterval(-Double(minute * 60)),
+                pageTitle: "", url: "", metrics: [
+                    UsageMetric(key: "weekly-limit", title: "Weekly", valueText: "\(40 + minute)% remaining",
+                                subtitle: "Reset: in 2d 3h", progress: Double(40 + minute) / 100, style: .progress)])
+            DashboardReducer.reduce(&state, event: .service(.chatGPT, .refreshSucceeded(snapshot)))
+        }
+        precondition(state.service(.openCodeGo).needsLogin)
+        precondition(state.service(.chatGPT).monitoring.warning(at: now) != nil)
+        let rows = [state.service(.chatGPT), state.service(.openCodeGo), empty, low, unknown, normal, cached]
         for (name, width, dark) in [("light", 488.0, false), ("dark", 400.0, true)] {
             let content = VStack(spacing: 0) {
                 ForEach(rows.indices, id: \.self) { index in
@@ -74,6 +87,7 @@ private struct ProofAccounts: AccountPersisting {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let defaults = UserDefaults.standard
         defaults.set([String: [String]](), forKey: "menuBarSelectionIDs")
+        defaults.set([String](), forKey: "hiddenAccountIDs")
         defaults.set([String: String](), forKey: "menuBarAccountIDs")
         defaults.set(false, forKey: "openCodeGoEnabled")
         defaults.set(false, forKey: "projectAnalyticsEnabled")
@@ -111,6 +125,8 @@ private struct ProofAccounts: AccountPersisting {
         let model = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                              analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         let renderer = AppDelegate(model: model)
+        precondition(!model.canShowInDashboard(model.dashboardState.service(.grok)))
+        precondition(!model.canShowInDashboard(model.dashboardState.service(.openCodeGo)))
         try checkCapacityNotices(model: model, output: output)
         precondition(!model.isRefreshing)
         precondition(model.statusMenuAccountArrangement == .compact)
@@ -398,6 +414,23 @@ private struct ProofAccounts: AccountPersisting {
             try bitmap.representation(using: .png, properties: [:])!
                 .write(to: output.appendingPathComponent("claude-only-two-accounts-\(scale)x.png"))
         }
+        let selection = claudeOnly.menuBarAccountSelection
+        let beforeHiding = claudeOnly.dashboardState
+        claudeOnly.setAccountVisible(primary.id, false)
+        precondition(claudeOnly.dashboardState == beforeHiding && !claudeOnly.isRefreshing)
+        precondition(claudeOnly.statusMenuAccounts.map(\.accountID) == [second.id])
+        precondition(claudeOnly.dashboardServices.allSatisfy { $0.accountID != primary.id })
+        precondition(claudeOnly.providerSettingsServices(for: .claude).contains { $0.accountID == primary.id })
+        precondition(claudeOnly.lastRefreshText == "8 accounts out of date")
+        let relaunched = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
+                                  analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
+        precondition(relaunched.statusMenuAccounts.map(\.accountID) == [second.id])
+        precondition(relaunched.menuBarAccountSelection == selection)
+        relaunched.setAccountVisible(primary.id, true)
+        precondition(relaunched.statusMenuAccounts.map(\.accountID) == [primary.id, second.id])
+        claudeOnly.setAccountVisible(primary.id, true)
+        precondition(claudeOnly.dashboardServices.count == 9 && claudeOnly.menuBarAccountSelection == selection)
+        print("PASS: independent account visibility, retained data, stale count, saved order and relaunch")
         claudeOnly.hideMenuBarAccount(primary.id, for: .claude)
         claudeOnly.hideMenuBarAccount(second.id, for: .claude)
         precondition(claudeOnly.statusMenuAccounts.isEmpty)

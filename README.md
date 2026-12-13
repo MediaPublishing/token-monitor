@@ -1,16 +1,16 @@
 # Token Monitor
 
-**Token Monitor** is a native macOS menu bar companion for Claude, ChatGPT/Codex, and optional OpenCode Go usage: provider-specific limits, isolated sessions, and background refresh in one lightweight desktop app.
+**Token Monitor** is a native macOS menu bar companion for Claude, ChatGPT/Codex, Gemini, Grok Bot and optional OpenCode Go usage: provider-specific limits, isolated sessions, and background refresh in one lightweight desktop app.
 
-**Token Monitor** ist ein nativer macOS-Menüleisten-Begleiter für Claude, ChatGPT/Codex und optional OpenCode Go: provider-spezifische Limits, getrennte Sessions und Hintergrund-Refresh in einer schlanken Desktop-App.
+**Token Monitor** ist ein nativer macOS-Menüleisten-Begleiter für Claude, ChatGPT/Codex Gemini, Grok Bot und optional OpenCode Go: provider-spezifische Limits, getrennte Sessions und Hintergrund-Refresh in einer schlanken Desktop-App.
 
 <p>
-  <a href="https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.56/TokenMonitor-macOS.dmg">
+  <a href="https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.57/TokenMonitor-macOS.dmg">
     <img alt="Download" src="https://img.shields.io/badge/Download-DMG-0A7CFF?style=for-the-badge&logo=apple&logoColor=white">
   </a>
 </p>
 
-> **Repository status / Repository-Status:** Public preview. Current preview release: `v1.0.56` (build 65).
+> **Repository status / Repository-Status:** Public preview. Current preview release: `v1.0.57` (build 66).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)
 ![Swift 6+](https://img.shields.io/badge/Swift-6%2B-orange)
@@ -69,7 +69,7 @@ If your work depends on Claude and ChatGPT, the limiting factor is often not the
 - Preserve source-native metrics instead of inventing a combined score
 - Use the menu bar icon as a quick remaining-capacity signal
 - See banked ChatGPT/Codex resets and their next expiry separately from capacity
-- Opt in to local expiry reminders 72 hours ahead; resets are never used automatically
+- Opt in to local expiry reminders 72 hours ahead; automatic use of eligible free resets is separate and off by default
 
 ### Requirements
 
@@ -91,12 +91,12 @@ Normal users should install from the GitHub Release DMG:
 Current preview release download:
 
 ```text
-https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.56/TokenMonitor-macOS.dmg
+https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.57/TokenMonitor-macOS.dmg
 ```
 
 #### Gatekeeper: If macOS says "TokenMonitor.app" Not Opened
 
-Version 1.0.56 is Developer ID signed and notarized by Apple. Open it normally after moving it to Applications. The following instructions apply only to older, unsigned preview builds, not the current download.
+Version 1.0.57 is Developer ID signed and notarized by Apple. Open it normally after moving it to Applications. The following instructions apply only to older, unsigned preview builds, not the current download.
 
 1. Click **Done**, not **Move to Trash**.
 2. Open **System Settings > Privacy & Security**.
@@ -127,6 +127,8 @@ Token Monitor tries to register itself as a login item when **Launch at login** 
 Automatic update checks are off by default from version `1.0.22` through public version `1.0.42`. Version `1.0.43` enables automatic checks by default, while preserving an existing opt-out. Enabling **Automatically check for updates** checks immediately, then hourly while the app is running. **Review Update** remembers one click while Sparkle finishes a background check or download and opens the installer when ready. In version `1.0.47`, the separate **Install on quit** setting controls automatic download and installation when you quit; it never forces a restart, and macOS may still require approval. Existing Sparkle preferences are preserved. **Check for Updates...** remains available in Settings. The debug report includes update timing, preferences, results, and error codes. Existing sign-ins are preserved.
 
 **Version 1.0.48 (57):** A timeout or stopped WebKit content process recreates only the failed background usage reader, keeping the same account storage and sign-in. The next refresh can recover without restarting the app. Usage is read when the document is available, even if an unrelated resource never finishes. Canceled reads cannot complete a later refresh with pre-reset values. Existing numbers remain marked Stale until fresh provider data is read; quotas are never reset based on the clock.
+
+**Version 1.0.57 (66):** [What’s new](docs/release-1.0.57.md) · Show or hide accounts in Providers, choose a remaining alert per account, and see local pace warnings before a reset. Optional Gemini and Grok Bot dashboards are experimental. Reconnect retains your last reading. Free reset use is opt-in.
 
 **Version 1.0.56 (65):** If Claude's page cannot be read, a bounded read-only fallback requests structured usage within the same isolated account session. Actual limits remain separate. An explicit successful response with no quota windows clears old bars and shows **No usage limits reported**, without inferring a plan or unlimited usage. Access errors, malformed replies and ambiguous workspaces remain errors. Diagnostics add only fixed request outcomes/stages/status codes, never API bodies, quota values, IDs or credentials. This improves recovery without requiring raw user data; confirmation on affected remote accounts remains outstanding.
 
@@ -166,7 +168,7 @@ For local builds, use `bash scripts/install-local-app.sh` after building, or `ba
 
 #### Banked resets
 
-The ChatGPT section includes a compact reset count and the next expiry in local 24-hour time. Click it for individual reset types and dates. These saved resets are separate from remaining capacity; Token Monitor never redeems them. Missing or loading data is not treated as zero, and older reset data is marked **Last seen** until confirmed by a fresh reading.
+The ChatGPT section includes a compact reset count and the next expiry in local 24-hour time. Click it for individual reset types and dates. These saved resets are separate from remaining capacity; opt into **Auto-use free resets** to permanently spend an eligible free ChatGPT or Claude reset in the final five minutes before its verified expiry. Leave it off for manual use. Missing or loading data is not treated as zero, and older reset data is marked **Last seen** until confirmed by a fresh reading.
 
 An explicit **Available 0** clears consumed resets and their pending expiry reminders. Reset history is excluded from the available count.
 Version 1.0.37 also reads the current **Available 1** tab label when its number is on the same line and the History tab appears before the available reset card.
@@ -225,7 +227,7 @@ Wenn deine Arbeit von Claude und ChatGPT abhängt, ist oft nicht die Modellquali
 - Quellnahe Metriken behalten statt einen künstlichen Gesamtscore zu bauen
 - Das Menüleisten-Icon als schnelles Restkapazitäts-Signal nutzen
 - Gespeicherte ChatGPT-/Codex-Resets mit Ablaufdatum getrennt von der Restkapazität sehen
-- Lokale Erinnerungen 72 Stunden vor Ablauf aktivieren; Resets werden nie automatisch eingelöst
+- Lokale Erinnerungen 72 Stunden vor Ablauf aktivieren; die automatische Einlösung geeigneter kostenloser Resets ist separat und standardmäßig aus
 
 ### Voraussetzungen
 
@@ -247,12 +249,12 @@ Normale Nutzer sollten über das GitHub-Release-DMG installieren:
 Aktueller Preview-Release-Download:
 
 ```text
-https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.56/TokenMonitor-macOS.dmg
+https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.57/TokenMonitor-macOS.dmg
 ```
 
 #### Gatekeeper: Wenn macOS "TokenMonitor.app" nicht öffnet
 
-Version 1.0.56 ist mit Developer ID signiert und von Apple notarisiert. Nach dem Verschieben nach Applications normal öffnen. Die folgende Anleitung gilt ausschließlich für ältere, unsignierte Preview-Builds, nicht für den aktuellen Download.
+Version 1.0.57 ist mit Developer ID signiert und von Apple notarisiert. Nach dem Verschieben nach Applications normal öffnen. Die folgende Anleitung gilt ausschließlich für ältere, unsignierte Preview-Builds, nicht für den aktuellen Download.
 
 1. **Fertig** klicken, nicht **In den Papierkorb legen**.
 2. **Systemeinstellungen > Datenschutz & Sicherheit** öffnen.
@@ -284,6 +286,8 @@ Automatische Update-Prüfungen sind ab Version `1.0.22` standardmäßig aus, bis
 
 **Version 1.0.48 (57):** Nach einem Timeout oder beendeten WebKit-Prozess erstellt die App nur die betroffene Hintergrund-Leseansicht neu. Kontospeicher und Anmeldung bleiben erhalten. Der nächste Refresh kann ohne App-Neustart wieder Daten lesen, auch wenn ein unwichtiges Bildelement weiter hängt. Abgebrochene Lesevorgänge können keine alten Werte in einen späteren Refresh übernehmen. Bis zu echten neuen Provider-Werten bleiben alte Zahlen als Stale gekennzeichnet; allein die Uhrzeit setzt kein Limit zurück.
 
+**[Was ist neu in 1.0.57?](docs/release-1.0.57.md)** Unter **Settings → Providers** kannst du verbundene Konten ausblenden und über **… → Alert at remaining** eine Warnschwelle wählen. Bei genügend Messwerten warnt die App vor knappem Guthaben. Gemini und Grok Bot sind experimentell.
+
 #### Optionales OpenCode Go
 
 Die OpenCode-Go-Überwachung ist standardmäßig deaktiviert. Aktiviere in den Settings **Monitor OpenCode Go**, klicke auf **Connect OpenCode Go** und melde dich auf der OpenCode-Seite an. Token Monitor folgt der authentifizierten Workspace-Seite und liest **5-hour Usage**, **Weekly Usage** und **Monthly Usage**. Der OpenCode-Go-Bereich und sein Menüleisten-Balken erscheinen erst nach erfolgreicher Verbindung und Aktualisierung.
@@ -304,7 +308,7 @@ ChatGPT Connect startet auf der Startseite und öffnet die Nutzung erst nach ein
 
 #### Banked Resets
 
-Unter ChatGPT stehen die Anzahl gespeicherter Resets und der nächste Ablauf in lokaler 24-Stunden-Zeit. Ein Klick öffnet die einzelnen Reset-Typen und Termine. Diese Resets bleiben von der Restkapazität getrennt und werden niemals automatisch eingelöst. Fehlende oder noch ladende Daten gelten nicht als null. Ältere Werte sind bis zur erneuten Bestätigung als **Last seen** gekennzeichnet.
+Bei ChatGPT und Claude stehen die Anzahl gespeicherter Resets und der nächste Ablauf in lokaler 24-Stunden-Zeit. Ein Klick öffnet die einzelnen Reset-Typen und Termine. Über **Auto-use free resets** kannst du geeignete kostenlose Resets in den letzten fünf Minuten vor dem bestätigten Ablauf endgültig einlösen lassen. Standardmäßig ist das ausgeschaltet. Fehlende oder noch ladende Daten gelten nicht als null. Ältere Werte sind bis zur erneuten Bestätigung als **Last seen** gekennzeichnet.
 
 Ein bestätigtes **Available 0** entfernt verbrauchte Resets und ihre geplanten Ablauf-Erinnerungen. Die Reset-Historie zählt nicht zum verfügbaren Bestand.
 Version 1.0.37 erkennt auch **Available 1** auf einer Zeile und liest die verfügbare Reset-Karte hinter dem History-Reiter.

@@ -4,6 +4,19 @@ Last reviewed: 2026-11-14
 
 Token Monitor is designed as a local macOS utility. It does not require a Token Monitor account and does not send usage data to Token Monitor server infrastructure.
 
+In 1.0.57, optional Gemini and Grok Bot connections use separate WebKit stores.
+Hiding a connected account changes display only. Forecast samples stay in
+memory for up to an hour of recent observations. Alert thresholds and which
+limits already notified are stored locally. Opt-in notifications can show
+the provider and remaining percentages on the lock screen.
+
+On an open dashboard after a failed read, Token Monitor can request the
+public OpenAI or Claude status indicator without cookies, account IDs or
+usage data. The status server receives a normal network request including
+your IP address. Other providers link to their public status pages. Optional
+automatic use of eligible free resets submits the action to the signed-in
+provider in the final five minutes before expiry. It is off by default.
+
 This document is a product privacy summary. It should be reviewed before being used as a formal App Store privacy policy. App Store privacy-label preparation lives in `docs/app-store-privacy-labels.md`.
 
 ## What The App Does

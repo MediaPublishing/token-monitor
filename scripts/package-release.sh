@@ -55,6 +55,9 @@ if [[ "${TOKEN_MONITOR_NOTARIZE:-0}" == "1" ]]; then
   [[ -n "${TOKEN_MONITOR_NOTARY_PROFILE:-}" ]] || { printf 'Missing TOKEN_MONITOR_NOTARY_PROFILE\n' >&2; exit 1; }
   python3 "$ROOT_DIR/scripts/apple-distribution.py" identity "${TOKEN_MONITOR_CODESIGN_IDENTITY:--}"
 fi
+if [[ "$REQUIRE_DISTRIBUTION_READY" == "1" ]]; then
+  bash "$ROOT_DIR/scripts/check-native-regressions.sh"
+fi
 "$ROOT_DIR/scripts/build-app.sh"
 # Notarize/staple the app before creating either ZIP so Sparkle installs the
 # same ticketed app as the DMG. No archive is signed before its final contents.

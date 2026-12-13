@@ -14,11 +14,13 @@ struct ProviderLogoView: View {
         case .chatGPT: name = "openai"
         case .claude: name = "claude"
         case .openCodeGo: name = darkAppearance ? "opencode-dark" : "opencode"
+        case .gemini: name = "gemini-color"
+        case .grok: name = "grok"
         }
         if let cached = images[name] { return cached }
         guard let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "ProviderLogos"),
               let image = NSImage(contentsOf: url) else { return nil }
-        image.isTemplate = service == .chatGPT
+        image.isTemplate = service == .chatGPT || service == .grok
         images[name] = image
         return image
     }

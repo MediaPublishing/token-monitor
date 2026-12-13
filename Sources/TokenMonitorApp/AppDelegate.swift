@@ -129,7 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.updateStatusItem(availableUpdate: version)
         }
         // @Published emits before storage changes; size from committed state on the next run loop.
-        dashboardSubscription = model.$dashboardState
+        dashboardSubscription = Publishers.CombineLatest(model.$dashboardState, model.$hiddenAccountIDs)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusItem()
