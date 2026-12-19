@@ -6,13 +6,18 @@ public struct MonitoredAccount: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public let isPrimary: Bool
     public var snapshot: ServiceSnapshot?
+    public var claudeOrganizationID: String?
+    public var claudeOrganizations: [ClaudeOrganization]?
 
-    public init(id: UUID, service: ServiceKind, name: String, isPrimary: Bool, snapshot: ServiceSnapshot? = nil) {
+    public init(id: UUID, service: ServiceKind, name: String, isPrimary: Bool, snapshot: ServiceSnapshot? = nil,
+                claudeOrganizationID: String? = nil, claudeOrganizations: [ClaudeOrganization]? = nil) {
         self.id = id
         self.service = service
         self.name = name
         self.isPrimary = isPrimary
         self.snapshot = snapshot
+        self.claudeOrganizationID = claudeOrganizationID
+        self.claudeOrganizations = claudeOrganizations
     }
 
     public static func primary(for service: ServiceKind) -> MonitoredAccount {

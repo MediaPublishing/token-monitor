@@ -139,6 +139,12 @@ final class AppModel: ObservableObject {
         diagnosticsDirectoryURL = snapshotDirectoryURL.appendingPathComponent("Debug", isDirectory: true)
         sessionCoordinator = SessionCoordinator(diagnosticsStore: diagnosticsStore, accounts: restoredAccounts)
         analytics.performance = diagnosticsStore.performance
+        sessionCoordinator.onClaudeOrganizationsDiscovered = { [weak self] accountID, organizations in
+            guard let self, let index = self.accounts.firstIndex(where: { $0.id == accountID }),
+                  self.accounts[index].claudeOrganizations != organizations else { return }
+            self.accounts[index].claudeOrganizations = organizations
+            self.persistSnapshots()
+        }
         if canPersistAccounts {
             do {
                 try accountStore.saveAccounts(restoredAccounts)
@@ -331,7 +337,7 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in
                     self.refreshTasks[accountID] = nil
                     if let pendingTrigger = self.pendingForcedRefreshes.removeValue(forKey: accountID) {
-                        self.refresh(accountID, trigger: pendingTrigger)
+                        self.refresh(accountID, trigger: pendingTrigger, force: true)
                     }
                 }
             }
@@ -345,7 +351,8 @@ final class AppModel: ObservableObject {
                 await MainActor.run {
                     DashboardReducer.reduce(
                         &self.dashboardState,
-                        event: .account(accountID, .refreshSucceeded(snapshot))
+                        event: .account(accountID, .refreshSucceeded(snapshot,
+                            preserveBankedResets: service != .claude || self.accounts.first(where: { $0.id == accountID })?.claudeOrganizationID == nil))
                     )
                     self.persistSnapshots()
                     self.balanceAlerts.observe(snapshot, id: accountID)
@@ -476,6 +483,23 @@ final class AppModel: ObservableObject {
         if service == .openCodeGo { setOpenCodeGoEnabledWithoutRefreshing(true) }
         persistSnapshots()
         openLogin(accountID: account.id)
+    }
+
+    func setClaudeOrganization(_ organizationID: String?, for accountID: UUID) {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.service == .claude }),
+              accounts[index].claudeOrganizationID != organizationID,
+              ClaudeOrganizationChoice.resolve(chosen: organizationID,
+                  available: accounts[index].claudeOrganizations ?? []) != .notFound else { return }
+        accounts[index].claudeOrganizationID = organizationID
+        if let statusIndex = dashboardState.services.firstIndex(where: { $0.accountID == accountID }) {
+            dashboardState.services[statusIndex].snapshot?.bankedResets = nil
+        }
+        resetChecks.removeValue(forKey: accountID)?.invalidate()
+        resetReminders.disconnect(accountID: accountID)
+        persistSnapshots()
+        refreshTasks[accountID]?.cancel()
+        sessionCoordinator.setClaudeOrganizationID(organizationID, for: accountID)
+        refresh(accountID, trigger: .manual, force: true)
     }
 
     func renameAccount(_ accountID: UUID, to name: String) {

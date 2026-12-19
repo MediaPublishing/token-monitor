@@ -2,11 +2,17 @@ import Foundation
 
 enum ClaudeUsageAPI {
     // Executed in the same account's isolated WebKit world. Only this projection
-    // crosses back to Swift; organization IDs and raw responses stay in-page.
+    // crosses back to Swift, plus bounded organization IDs/names for local Settings.
+    // Never pass this response wholesale to diagnostics.
     static let script = #"""
     let stage = 'origin';
     let status = null;
-    const result = (outcome, extra = {}) => JSON.stringify({outcome, stage, httpStatus: status, ...extra});
+    let discovered = null;
+    const chosen = typeof chosenOrganizationID === 'undefined' ? null : chosenOrganizationID;
+    const discover = typeof discoveryOnly !== 'undefined' && discoveryOnly === true;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const result = (outcome, extra = {}) => JSON.stringify({outcome, stage, httpStatus: status,
+      ...(discovered === null ? {} : {organizations: discovered}), ...extra});
     if (!['https://claude.ai', 'https://www.claude.ai'].includes(location.origin)) {
       return result('untrustedOrigin');
     }
@@ -47,15 +53,26 @@ enum ClaudeUsageAPI {
       const organizations = await getJSON('/api/organizations');
       if (!Array.isArray(organizations) || organizations.length > 100) throw 'invalidResponse';
       const valid = organizations.filter(org => org && typeof org.uuid === 'string'
-        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(org.uuid));
+        && org.uuid.length === 36 && uuid.test(org.uuid));
       if (valid.length !== organizations.length) throw 'invalidResponse';
       const chat = valid.filter(org => Array.isArray(org.capabilities) && org.capabilities.includes('chat'));
       const candidates = chat.length ? chat : valid.filter(org => org.capabilities == null
         || (Array.isArray(org.capabilities) && org.capabilities.length === 0));
-      if (candidates.length > 1) throw 'ambiguousWorkspace';
-      if (candidates.length !== 1) throw 'noWorkspace';
+      discovered = candidates.slice(0, 20).map(org => ({id: org.uuid,
+        name: typeof org.name === 'string' ? Array.from(org.name.trim()).slice(0, 80).join('') || 'Organization' : 'Organization'}));
+      if (discover) return result('available');
+      let selected;
+      if (chosen !== null) {
+        if (typeof chosen !== 'string' || chosen.length !== 36 || !uuid.test(chosen)) throw 'organizationNotFound';
+        selected = candidates.find(org => org.uuid.toLowerCase() === chosen.toLowerCase());
+        if (!selected) throw 'organizationNotFound';
+      } else {
+        if (candidates.length > 1) throw 'ambiguousWorkspace';
+        if (candidates.length !== 1) throw 'noWorkspace';
+        selected = candidates[0];
+      }
       stage = 'usage';
-      const usage = await getJSON('/api/organizations/' + encodeURIComponent(candidates[0].uuid) + '/usage');
+      const usage = await getJSON('/api/organizations/' + encodeURIComponent(selected.uuid) + '/usage');
       if (!usage || typeof usage !== 'object' || Array.isArray(usage)) throw 'invalidResponse';
       if (usage.error != null || usage.type === 'error') throw 'invalidResponse';
       const specs = [['five_hour', 'session'], ['seven_day', 'weekly'],
@@ -81,7 +98,7 @@ enum ClaudeUsageAPI {
       }
       throw 'invalidResponse';
     } catch (error) {
-      const allowed = ['unauthorized', 'forbidden', 'challenge', 'rateLimited', 'ambiguousWorkspace', 'noWorkspace', 'invalidResponse', 'timedOut'];
+      const allowed = ['unauthorized', 'forbidden', 'challenge', 'rateLimited', 'ambiguousWorkspace', 'noWorkspace', 'organizationNotFound', 'invalidResponse', 'timedOut'];
       return result(controller.signal.aborted ? 'timedOut' : allowed.includes(error) ? error : 'networkFailure');
     } finally { clearTimeout(timer); }
     """#
