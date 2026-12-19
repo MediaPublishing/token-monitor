@@ -28,20 +28,33 @@ struct AntigravityUsageParserTests {
         #expect(snapshot.statusMenuSessionScore == nil)
     }
 
+    /// Captured from an AI Ultra account whose Claude and GPT weekly limit was used up:
+    /// agy then reports that group's 5-hour bucket as disabled, without a reset time.
     @Test func readsBothModelGroupsWithGeminiAsThePrimaryLimits() throws {
         let data = try FixtureLoader.data(named: "antigravity-usage-ultra", withExtension: "json")
-        let snapshot = try AntigravityUsageParser(timeZone: berlin).parse(data, now: date("2026-12-12T04:00:00Z"))
+        let snapshot = try AntigravityUsageParser(timeZone: berlin).parse(data, now: date("2026-12-19T03:29:00Z"))
 
-        #expect(snapshot.metrics.map(\.key) == ["five-hour-limit", "weekly-limit", "3p-five-hour-limit", "3p-weekly-limit"])
-        #expect(snapshot.metrics.map(\.title) == ["Gemini 5 hour", "Gemini weekly", "Claude and GPT 5 hour", "Claude and GPT weekly"])
-        #expect(snapshot.metrics.map(\.valueText) == ["100% remaining", "39% remaining", "100% remaining", "99% remaining"])
-        #expect(snapshot.metric(for: "five-hour-limit")?.subtitle == "Resets Dec 12 07:02")
+        #expect(snapshot.metrics.map(\.key) == ["five-hour-limit", "weekly-limit", "3p-weekly-limit"])
+        #expect(snapshot.metrics.map(\.title) == ["Gemini 5 hour", "Gemini weekly", "Claude and GPT weekly"])
+        #expect(snapshot.metrics.map(\.valueText) == ["100% remaining", "98% remaining", "0% remaining"])
+        #expect(snapshot.metric(for: "five-hour-limit")?.subtitle == "Resets Dec 19 09:29")
+        #expect(snapshot.metric(for: "weekly-limit")?.subtitle == "Resets Dec 23 00:29")
+        #expect(snapshot.metric(for: "3p-weekly-limit")?.subtitle == "Resets Dec 25 05:46")
+        #expect(snapshot.metric(for: "3p-five-hour-limit") == nil)
         #expect(snapshot.statusMenuSessionScore == 1)
-        #expect(snapshot.statusMenuTotalScore == 0.39)
-        #expect(snapshot.capacityScore == 0.39)
+        #expect(abs((snapshot.statusMenuTotalScore ?? 0) - 0.9860697388648987) < 0.000001)
+        #expect(abs((snapshot.capacityScore ?? 0) - 0.9860697388648987) < 0.000001)
 
+        // A used-up Claude and GPT group does not mark the Gemini-driven account as exhausted.
         let status = ServiceStatus(service: .antigravity, snapshot: snapshot, refreshState: .success(lastSuccess: snapshot.capturedAt))
         #expect(status.capacityNotice == nil)
+    }
+
+    @Test func skipsDisabledBuckets() throws {
+        let json = #"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1},{"id":"gemini-weekly","window":"weekly","disabled":false,"remaining_fraction":0}]}]}}}"#
+        let snapshot = try AntigravityUsageParser(timeZone: berlin).parse(Data(json.utf8), now: .now)
+        #expect(snapshot.metrics.map(\.key) == ["weekly-limit"])
+        #expect(snapshot.metrics.first?.valueText == "0% remaining")
     }
 
     @Test func recognisesWindowsFromTheBucketIdWhenTheWindowFieldIsMissing() throws {

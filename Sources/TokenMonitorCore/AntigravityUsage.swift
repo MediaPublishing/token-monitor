@@ -2,8 +2,8 @@ import Foundation
 
 /// Antigravity has no usage web page. Its CLI prints the quota of the signed-in
 /// account with `agy usage --json` without starting a session
-/// (https://antigravity.google/docs/cli/commands/usage). Only quota buckets with
-/// a known window and a remaining fraction count; the text summary is ignored.
+/// (https://antigravity.google/docs/cli/commands/usage). Only enabled quota buckets
+/// with a known window and a remaining fraction count; the text summary is ignored.
 public struct AntigravityUsageParser: Sendable {
     let timeZone: TimeZone
 
@@ -32,6 +32,8 @@ public struct AntigravityUsageParser: Sendable {
         for group in output.command?.data?.groups ?? [] {
             let groupName = (group.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             for bucket in group.buckets ?? [] {
+                // agy marks the 5-hour bucket disabled while the weekly limit is used up; it does not apply then.
+                guard bucket.disabled != true else { continue }
                 guard let id = bucket.id, let fraction = bucket.remainingFraction, fraction.isFinite,
                       let window = Window(id: id, window: bucket.window) else { continue }
                 let isPrimary = Self.isGeminiGroup(groupName, bucketID: id)
@@ -141,6 +143,7 @@ public struct AntigravityUsageParser: Sendable {
         struct Bucket: Decodable {
             let id: String?
             let window: String?
+            let disabled: Bool?
             let remainingFraction: Double?
             let resetTime: String?
         }
