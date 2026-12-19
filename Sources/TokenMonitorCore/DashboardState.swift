@@ -48,7 +48,7 @@ public struct DashboardState: Equatable, Sendable {
 
 public enum ServiceRefreshEvent: Equatable, Sendable {
     case refreshStarted(trigger: RefreshTrigger)
-    case refreshSucceeded(ServiceSnapshot)
+    case refreshSucceeded(ServiceSnapshot, preserveBankedResets: Bool = true)
     case refreshFailed(message: String)
     case authRequired(message: String)
     case disconnected(message: String)
@@ -60,7 +60,7 @@ public enum DashboardEvent: Equatable, Sendable {
 }
 
 public enum DashboardReducer {
-    public static func reduce(_ state: inout DashboardState, event: DashboardEvent, now _: Date = .now) {
+    public static func reduce(_ state: inout DashboardState, event: DashboardEvent, now: Date = .now) {
         let accountID: UUID
         let refreshEvent: ServiceRefreshEvent
         switch event {
@@ -79,15 +79,17 @@ public enum DashboardReducer {
         case let .refreshStarted(trigger):
             state.services[index].refreshState = .refreshing(trigger: trigger)
 
-        case let .refreshSucceeded(snapshot):
+        case let .refreshSucceeded(snapshot, preserveBankedResets):
+            state.services[index].monitoring.record(snapshot)
             var updated = snapshot
-            if snapshot.service == .chatGPT, updated.bankedResets == nil {
+            if preserveBankedResets, snapshot.service.supportsResetGrants, updated.bankedResets == nil {
                 updated.bankedResets = state.services[index].snapshot?.bankedResets
             }
             state.services[index].snapshot = updated
             state.services[index].refreshState = .success(lastSuccess: snapshot.capturedAt)
 
         case let .refreshFailed(message):
+            state.services[index].monitoring.failed(at: now, login: false)
             if let snapshot = state.services[index].snapshot {
                 state.services[index].refreshState = .stale(lastSuccess: snapshot.capturedAt, message: message)
             } else {
@@ -95,6 +97,7 @@ public enum DashboardReducer {
             }
 
         case let .authRequired(message):
+            state.services[index].monitoring.failed(at: now, login: true)
             if let snapshot = state.services[index].snapshot {
                 state.services[index].refreshState = .stale(lastSuccess: snapshot.capturedAt, message: message)
             } else {
@@ -102,6 +105,7 @@ public enum DashboardReducer {
             }
 
         case let .disconnected(message):
+            state.services[index].monitoring = AccountMonitoring()
             state.services[index].snapshot = nil
             state.services[index].refreshState = .authRequired(message: message)
         }

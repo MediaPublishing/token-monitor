@@ -2,6 +2,7 @@ import SwiftUI
 import TokenMonitorCore
 
 struct SettingsView: View {
+    @ObservedObject private var automation = ResetAutomation.shared
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var updates = AppUpdateController.shared
     @ObservedObject private var analytics: ProjectAnalyticsModel
@@ -15,7 +16,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 5 : 8) {
                 HStack(alignment: .top, spacing: 8) {
                     Text("Settings").font(.headline.weight(.semibold))
 
@@ -31,7 +32,7 @@ struct SettingsView: View {
                 }
 
                 providerSettingsCard.id("settings-providers")
-                Grid(horizontalSpacing: 10, verticalSpacing: 8) {
+                Grid(horizontalSpacing: 10, verticalSpacing: compact ? 6 : 8) {
                     GridRow(alignment: .top) {
                         appSettingsCard
                         statusMenuSettingsCard
@@ -69,15 +70,23 @@ struct SettingsView: View {
 
     private func settingsCard<Content: View>(
         _ title: String,
-        spacing: CGFloat = 6,
+        spacing: CGFloat = 4,
+        visibilityHeading: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
-            Text(title)
-                .font(.headline)
+            HStack {
+                Text(title).font(.headline)
+                if visibilityHeading {
+                    Spacer()
+                    Text("Show").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(width: 44)
+                }
+            }
             content()
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, compact ? 6 : 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -137,25 +146,39 @@ struct SettingsView: View {
     }
 
     private var providerSettingsCard: some View {
-        settingsCard("Providers", spacing: 4) {
-            ForEach([ServiceKind.chatGPT, .claude, .openCodeGo], id: \.self) { service in
+        settingsCard("Providers", spacing: compact ? 1 : 4, visibilityHeading: true) {
+            ForEach([ServiceKind.chatGPT, .claude, .gemini, .grok, .openCodeGo], id: \.self) { service in
                 ForEach(Array(model.providerSettingsServices(for: service).enumerated()), id: \.element.accountID) { index, status in
+                    let account = model.accounts.first(where: { $0.id == status.accountID })
                     HStack(spacing: 8) {
                         ProviderLogoView(service: service)
                         Button {
                             model.openLogin(accountID: status.accountID)
                         } label: {
-                            Text(status.accountName)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(status.accountName)
+                                if service == .claude, let chosen = account?.claudeOrganizationID {
+                                    let name = account?.claudeOrganizations?.first(where: {
+                                       $0.id.caseInsensitiveCompare(chosen) == .orderedSame
+                                    })?.name ?? "Selected organization unavailable"
+                                    Text(name)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
                         .help("\(service.displayName): \(status.accountName)")
                         Text(providerStatusLabel(for: status))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(providerStatusColor(for: status))
-                            .frame(width: 88, alignment: .trailing)
+                            .lineLimit(1)
+                            .frame(width: 116, alignment: .trailing)
                         let selectedAccounts = model.menuBarAccounts(for: service)
+                        let available = model.canShowInDashboard(status)
+                        let visible = available && model.isAccountVisible(status.accountID)
                         let selected = selectedAccounts.contains(where: { $0.id == status.accountID })
                         Button {
                             if selected { model.hideMenuBarAccount(status.accountID, for: service) }
@@ -167,25 +190,46 @@ struct SettingsView: View {
                         }
                             .buttonStyle(.plain)
                             .frame(width: 18)
+                            .disabled(!visible)
                             .accessibilityLabel("\(selected ? "Hide" : "Show") \(status.accountName) \(selected ? "from" : "in") menu bar")
-                            .help(model.menuBarPositionDescription(for: status.accountID) + ". Click to show or hide; the account stays connected.")
+                            .help(visible ? model.menuBarPositionDescription(for: status.accountID) + ". Click to show or hide; the account stays connected." : "Show the account in the overview first.")
                         Menu {
                             Button("Connect / Reconnect") { model.openLogin(accountID: status.accountID) }
+                            // A saved choice keeps the menu, so Automatic stays reachable
+                            // when the organization list later shrinks.
+                            if service == .claude, let current = account,
+                               (current.claudeOrganizations?.count ?? 0) >= 2 || current.claudeOrganizationID != nil {
+                                let organizations = current.claudeOrganizations ?? []
+                                Menu("Organization") {
+                                    Toggle("Automatic (active in Claude)", isOn: Binding(
+                                        get: { account?.claudeOrganizationID == nil },
+                                        set: { _ in model.setClaudeOrganization(nil, for: status.accountID) }
+                                    ))
+                                    ForEach(organizations, id: \.id) { organization in
+                                        Toggle(organization.name, isOn: Binding(
+                                            get: { account?.claudeOrganizationID?.caseInsensitiveCompare(organization.id) == .orderedSame },
+                                            set: { _ in model.setClaudeOrganization(organization.id, for: status.accountID) }
+                                        ))
+                                    }
+                                }
+                            }
+                            BalanceMenu(notifier: model.balanceAlerts, id: status.accountID,
+                                        openSettings: model.resetReminders.openNotificationSettings)
                             Button("Rename...") {
                                 draftAccountName = status.accountName
                                 renamingAccountID = status.accountID
                             }
-                            if model.menuBarAccountID(for: service) != status.accountID {
+                            if visible && model.menuBarAccountID(for: service) != status.accountID {
                                 Button(selected ? "Show first for \(service.displayName)" : "Show in menu bar") {
                                     model.setMenuBarAccount(status.accountID, for: service)
                                 }
                             }
-                            if !selected {
+                            if visible && !selected {
                                 Button("Add to menu bar") {
                                     model.showMenuBarAccountAlongside(status.accountID, for: service)
                                 }
                                 .help("One bar per selected account. Up to six visible; additional accounts appear as +N.")
-                            } else {
+                            } else if visible {
                                 Button("Hide from menu bar") { model.hideMenuBarAccount(status.accountID, for: service) }
                             }
                             Divider()
@@ -216,8 +260,18 @@ struct SettingsView: View {
                         } else {
                             Color.clear.frame(width: 22, height: 24)
                         }
+                        Toggle("Show \(status.accountName) in overview", isOn: Binding(
+                            get: { available && model.isAccountVisible(status.accountID) },
+                            set: { model.setAccountVisible(status.accountID, $0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .frame(width: 44)
+                        .disabled(!available)
+                        .help(available ? "Show in the overview and restore menu bar selection. Refresh, reminders and automatic resets continue while hidden." : "Connect this account to show its limits.")
                     }
-                    .frame(minHeight: 28)
+                    .frame(minHeight: compact ? 24 : 28)
                 }
                 if service != .openCodeGo {
                     Divider()
@@ -227,7 +281,7 @@ struct SettingsView: View {
     }
 
     private var statusMenuSettingsCard: some View {
-        settingsCard("Status menu", spacing: 6) {
+        settingsCard("Status menu") {
             settingsToggle(
                 "Use colored status bars",
                 description: "",
@@ -288,6 +342,13 @@ struct SettingsView: View {
 
             Divider()
             ResetReminderSettingsView(reminders: model.resetReminders)
+            Divider()
+            settingsToggle(
+                "Auto-use free resets",
+                description: "5 min before expiry. Uses a reset permanently.",
+                isOn: Binding(get: { automation.enabled }, set: model.setAutomaticResets)
+            )
+            .help("Only eligible free ChatGPT and Claude resets with a known deadline. No purchases.")
         }
     }
 
@@ -301,7 +362,7 @@ struct SettingsView: View {
             versionLabel
         }
         #else
-        settingsCard("Updates", spacing: 6) {
+        settingsCard("Updates") {
             settingsToggle(
                 "Automatically check for updates",
                 description: "Check hourly.",
@@ -339,10 +400,14 @@ struct SettingsView: View {
     private var versionLabel: some View {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        return Text(build.map { "Version \(version) (\($0))" } ?? "Version \(version)")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
+        return HStack {
+            Text(build.map { "Version \(version) (\($0))" } ?? "Version \(version)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Spacer()
+            WhatsNewButton().buttonStyle(.link).font(.caption)
+        }
     }
 
     private var debuggingSettingsCard: some View {
@@ -478,17 +543,21 @@ struct SettingsView: View {
     }
 
     private func providerStatusLabel(for status: ServiceStatus) -> String {
+        if status.monitoring.loginRequired { return "Needs login" }
+        if status.service.isUsageDashboard && status.snapshot == nil { return "Not connected" }
         if status.service == .openCodeGo && !model.openCodeGoEnabled {
             return "Not connected"
         }
-        return connectionLabel(for: status.connectionStatus)
+        return status.capacityNotice?.label ?? connectionLabel(for: status.connectionStatus)
     }
 
     private func providerStatusColor(for status: ServiceStatus) -> Color {
+        if status.monitoring.loginRequired { return .orange }
+        if status.service.isUsageDashboard && status.snapshot == nil { return .secondary }
         if status.service == .openCodeGo && !model.openCodeGoEnabled {
             return .secondary
         }
-        return connectionColor(for: status.connectionStatus)
+        return status.capacityNotice?.displayColor ?? connectionColor(for: status.connectionStatus)
     }
 
     private func connectionLabel(for status: ServiceConnectionStatus) -> String {

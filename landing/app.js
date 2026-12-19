@@ -4,8 +4,8 @@
     de: 'Token Monitor für macOS | Claude-, ChatGPT- und Codex-Nutzung'
   };
   const descriptions = {
-    en: 'See Claude, ChatGPT, Codex, and optional OpenCode Go usage from one local macOS menu bar app. Check limits and reset windows without opening multiple dashboards.',
-    de: 'Sieh Claude-, ChatGPT-, Codex- und optionale OpenCode-Go-Nutzung in einer lokalen macOS-Menüleisten-App. Prüfe Limits und Reset-Zeiten ohne mehrere Dashboards.'
+    en: 'Monitor Claude, ChatGPT/Codex, Gemini, Grok Bot and OpenCode Go in your Mac menu bar. Choose accounts, set alerts and see when limits reset.',
+    de: 'Prüfe Claude, ChatGPT/Codex, Gemini, Grok Bot und OpenCode Go in der Mac-Menüleiste. Wähle Konten, Warnschwellen und behalte Reset-Zeiten im Blick.'
   };
   const meta = document.querySelector('meta[name="description"]');
   const buttons = document.querySelectorAll('[data-language]');

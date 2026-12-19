@@ -2,6 +2,37 @@ import Foundation
 import Testing
 
 struct AppSourceBehaviorTests {
+    @Test func claudeOrganizationReadsStayAccountScopedAndDiagnosticsExcludeChoices() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let controller = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/ServiceSessionController.swift"), encoding: .utf8)
+        let coordinator = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/SessionCoordinator.swift"), encoding: .utf8)
+        let model = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/AppModel.swift"), encoding: .utf8)
+        let settings = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/SettingsView.swift"), encoding: .utf8)
+        let diagnostics = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/RefreshDiagnosticsPrivacy.swift"), encoding: .utf8)
+        #expect(coordinator.contains("claudeOrganizationID: account.claudeOrganizationID"))
+        #expect(coordinator.contains("self?.onClaudeOrganizationsDiscovered?(accountID, organizations)"))
+        #expect(model.contains("self.accounts[index].claudeOrganizations != organizations"))
+        #expect(model.contains("sessionCoordinator.setClaudeOrganizationID(organizationID, for: accountID)"))
+        #expect(model.contains("refresh(accountID, trigger: .manual, force: true)"))
+        #expect(settings.contains("(current.claudeOrganizations?.count ?? 0) >= 2 || current.claudeOrganizationID != nil"))
+        #expect(model.contains("dashboardState.services[statusIndex].snapshot = nil"))
+        #expect(model.contains("forgetClaudeOrganizations(for: accountID)"))
+        let resetCheck = try #require(controller.range(of: "await checkReset(snapshot)"))
+        let discovery = try #require(controller.range(of: "await discoverClaudeOrganizations(loadToken: loadToken)"))
+        #expect(controller.contains("Date().timeIntervalSince(last) < 3600"))
+        #expect(resetCheck.lowerBound < discovery.lowerBound)
+        #expect(settings.contains("Menu(\"Organization\")"))
+        #expect(settings.contains("Automatic (active in Claude)"))
+        let selectedRead = try #require(controller.range(of: "if service == .claude, claudeOrganizationID != nil"))
+        let resetLoading = try #require(controller.range(of: "if service.supportsResetGrants, snapshot.bankedResets == nil,"))
+        #expect(selectedRead.lowerBound < resetLoading.lowerBound)
+        #expect(controller.contains("readClaudeUsage(loadToken: loadToken, discoveryOnly: true)"))
+        #expect(controller.contains("if claudeOrganizationID == nil {\n                snapshot.bankedResets = BankedResetParser.parse"))
+        for unsafe in ["claudeOrganizationID", "claudeOrganizations", "ClaudeOrganization", "claudeUsage?.organizations", "claudeUsage?.windows"] {
+            #expect(!diagnostics.contains(unsafe))
+        }
+    }
+
     @Test func debugExportsUseOneAllowlistedRendererWithoutAccountNamesOrProviderErrors() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let model = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/AppModel.swift"), encoding: .utf8)
@@ -124,7 +155,7 @@ struct AppSourceBehaviorTests {
             contentsOf: rootURL.appendingPathComponent("Sources/TokenMonitorApp/AppDelegate.swift"),
             encoding: .utf8
         )
-        #expect(source.contains("dashboardSubscription = model.$dashboardState\n            .receive(on: RunLoop.main)"))
+        #expect(source.contains("Publishers.CombineLatest(model.$dashboardState, model.$hiddenAccountIDs)\n            .receive(on: RunLoop.main)"))
         #expect(source.contains("model.$showUsageDetails\n        )\n            .receive(on: RunLoop.main)"))
     }
 
@@ -242,7 +273,9 @@ struct AppSourceBehaviorTests {
         #expect(!dashboardView.contains("ScrollView"))
         #expect(dashboardView.contains("ServiceSectionView(status: status)"))
         #expect(dashboardView.contains("count: 3"))
-        #expect(dashboardView.contains("Image(systemName: \"arrow.clockwise\")"))
+        #expect(dashboardView.contains("Image(systemName: status.needsLogin ? \"person.crop.circle.badge.plus\" : \"arrow.clockwise\")"))
+        #expect(dashboardView.contains("if status.needsLogin {"))
+        #expect(dashboardView.contains("StatusLink(service: status.service)"))
         #expect(dashboardView.contains("minHeight: 58"))
         #expect(dashboardView.contains("model.showUsageDetails"))
         #expect(!dashboardView.contains("desiredPopoverHeight"))

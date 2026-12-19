@@ -19,6 +19,10 @@ const server = http.createServer((request, response) => {
   }
   const used = url.searchParams.get('used') === '100' ? '100' : '0';
   const image = url.searchParams.has('blocked-image') ? '<img src="/hang" alt="">' : '';
+  const organizationUsage = url.searchParams.has('organization-fixture') ? `
+    <h2>Sonnet only</h2><p>Resets Friday at 5:00 AM</p><p>65% used</p>
+    <h2>Limit resets</h2><section><p>Weekly reset</p>
+    <p>Expires ${new Date(Date.now() + 86400000).toISOString()}</p><button>Reset for free</button></section>` : '';
   const work = url.searchParams.has('background-work') ? `<script>
     const source = \`setInterval(() => {
       const until = performance.now() + 15;
@@ -43,7 +47,7 @@ const server = http.createServer((request, response) => {
   response.end(`<!doctype html><title>Synthetic Claude usage</title><main>
     <h1>Plan usage limits</h1><h2>Current session</h2><p>Resets at 12:00 PM</p><p>0% used</p>
     <h2>All models</h2><p>Resets Friday at 5:00 AM</p><p>${used}% used</p>
-    ${image}</main>${work}`);
+    ${organizationUsage}${image}</main>${work}`);
 });
 
 server.listen(0, '127.0.0.1', () => console.log(server.address().port));

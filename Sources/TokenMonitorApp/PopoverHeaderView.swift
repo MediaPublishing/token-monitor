@@ -6,6 +6,7 @@ struct PopoverHeaderView: View {
     @ObservedObject var analytics: ProjectAnalyticsModel
     @FocusState private var focusedControl: String?
     @State private var showsKeyboardFocus = false
+    @AppStorage("readWhatsNew") private var seen = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -20,6 +21,18 @@ struct PopoverHeaderView: View {
                         .controlSize(.small)
                         .disabled(updates.isPreparingUpdate)
                         .help("Open the installer. If a background download is running, it opens when ready.")
+                }
+                .padding(.horizontal, 8)
+            } else if seen != WhatsNewButton.version && model.popoverScreen == .dashboard {
+                HStack {
+                    Text("New: account alerts and usage forecasts").font(.caption)
+                    Spacer()
+                    WhatsNewButton()
+                    Button { seen = WhatsNewButton.version } label: {
+                        Image(systemName: "xmark").font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss release notes")
                 }
                 .padding(.horizontal, 8)
             }
@@ -51,7 +64,7 @@ struct PopoverHeaderView: View {
             })
             .opacity(headerIsRefreshing ? 0.5 : 1.0)
             .disabled(headerIsRefreshing)
-            .help(model.popoverScreen == .analytics ? "Refresh local analysis" : "Refresh connected services")
+            .help(model.popoverScreen == .analytics ? "Refresh local analysis" : "Refresh visible accounts")
 
             headerButton(
                 systemImage: "chart.bar.xaxis",

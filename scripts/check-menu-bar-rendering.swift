@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import TokenMonitorCore
 
 private struct ProofAccounts: AccountPersisting {
@@ -8,12 +9,76 @@ private struct ProofAccounts: AccountPersisting {
     func saveAccounts(_ accounts: [MonitoredAccount]) throws { }
 }
 
-private struct ProofSnapshots: SnapshotPersisting {
-    func loadSnapshots() throws -> [ServiceKind: ServiceSnapshot] { [:] }
-    func saveSnapshots(_ snapshots: [ServiceKind: ServiceSnapshot]) throws { }
-}
-
 @main @MainActor struct MenuBarRenderingProof {
+    static func checkCapacityNotices(model: AppModel, output: URL) throws {
+        let now = Date()
+        func row(_ service: ServiceKind, _ values: [(String, Double)]) -> ServiceStatus {
+            let metrics = values.map { key, score in
+                UsageMetric(key: key, title: key, valueText: "\(Int((score * 100).rounded()))% remaining",
+                            subtitle: "Reset: Mon 11:00", progress: score, style: .progress)
+            }
+            let snapshot = ServiceSnapshot(service: service, capturedAt: now, pageTitle: "Synthetic", url: "",
+                                           metrics: metrics, quotaAvailability: metrics.isEmpty ? .notReported : nil)
+            return ServiceStatus(service: service, snapshot: snapshot, refreshState: .success(lastSuccess: now))
+        }
+        var empty = row(.claude, [("current-session", 1), ("weekly-all-models", 0)])
+        empty.accountName = "Claude · Synthetic account with a deliberately long name"
+        let low = row(.chatGPT, [("five-hour-limit", 0.07), ("weekly-limit", 0.81)])
+        let unknown = row(.claude, [])
+        let normal = row(.openCodeGo, [("weekly-usage", 0.25)])
+        var cached = normal
+        cached.refreshState = .stale(lastSuccess: now, message: "Refresh timed out")
+        precondition(empty.capacityNotice == .exhausted(.weekly))
+        precondition(low.capacityNotice == .low(.session))
+        precondition(unknown.capacityNotice == .unavailable)
+        precondition(empty.capacityNotice?.displayColor == .red && low.capacityNotice?.displayColor == .orange)
+        precondition(unknown.capacityNotice?.displayColor == .secondary)
+        precondition(normal.capacityNotice == nil && cached.capacityNotice == nil)
+        precondition(row(.openCodeGo, [("monthly-usage", 0.249)]).capacityNotice == .low(.monthly))
+        precondition(row(.claude, [("weekly-all-models", 0.7), ("weekly-fable", 0)]).capacityNotice == nil)
+        precondition(row(.chatGPT, [("spark-weekly-limit", 0)]).capacityNotice == .unavailable)
+        var retry = low
+        retry.refreshState = .refreshing(trigger: .manual)
+        precondition(retry.capacityNotice == nil)
+        retry.refreshState = .stale(lastSuccess: now, message: "Retry")
+        precondition(retry.capacityNotice == nil)
+
+        var state = DashboardState(services: [low, normal])
+        DashboardReducer.reduce(&state, event: .service(.openCodeGo, .authRequired(message: "Please sign in")))
+        for minute in [10, 5, 0] {
+            let snapshot = ServiceSnapshot(service: .chatGPT, capturedAt: now.addingTimeInterval(-Double(minute * 60)),
+                pageTitle: "", url: "", metrics: [
+                    UsageMetric(key: "weekly-limit", title: "Weekly", valueText: "\(40 + minute)% remaining",
+                                subtitle: "Reset: in 2d 3h", progress: Double(40 + minute) / 100, style: .progress)])
+            DashboardReducer.reduce(&state, event: .service(.chatGPT, .refreshSucceeded(snapshot)))
+        }
+        precondition(state.service(.openCodeGo).needsLogin)
+        precondition(state.service(.chatGPT).monitoring.warning(at: now) != nil)
+        let rows = [state.service(.chatGPT), state.service(.openCodeGo), empty, low, unknown, normal, cached]
+        for (name, width, dark) in [("light", 488.0, false), ("dark", 400.0, true)] {
+            let content = VStack(spacing: 0) {
+                ForEach(rows.indices, id: \.self) { index in
+                    ServiceSectionView(status: rows[index])
+                }
+            }.padding(10).environmentObject(model).frame(width: width)
+                .fixedSize(horizontal: false, vertical: true).background(Color(nsColor: .windowBackgroundColor))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let view = NSHostingView(rootView: content)
+            window.contentView = view
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            window.setContentSize(view.fittingSize)
+            view.layoutSubtreeIfNeeded()
+            precondition(abs(view.bounds.width - width) < 1 && view.bounds.height > 300)
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(
+                to: output.appendingPathComponent("capacity-notices-\(name).png"))
+        }
+        print("PASS: capacity warning boundaries, scopes, missing limits, stale and retry states")
+    }
+
     static func main() throws {
         guard let domain = Bundle.main.bundleIdentifier, domain.hasSuffix(".menu-bar-proof") else {
             fatalError("Only run inside the isolated menu-bar-proof bundle")
@@ -22,13 +87,17 @@ private struct ProofSnapshots: SnapshotPersisting {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let defaults = UserDefaults.standard
         defaults.set([String: [String]](), forKey: "menuBarSelectionIDs")
+        defaults.set([String](), forKey: "hiddenAccountIDs")
         defaults.set([String: String](), forKey: "menuBarAccountIDs")
         defaults.set(false, forKey: "openCodeGoEnabled")
         defaults.set(false, forKey: "projectAnalyticsEnabled")
         defaults.set(false, forKey: "statusMenuShowsPercentages")
         defaults.set(true, forKey: "statusMenuUsesColor")
         defaults.set("total", forKey: "statusMenuLimitDisplay")
-        defaults.removeObject(forKey: "statusMenuAccountArrangement")
+        defaults.set("compact", forKey: "statusMenuAccountArrangement")
+        defaults.set(false, forKey: "debugModeEnabled")
+        // Keep AppModel's diagnostics directory inside this synthetic QA run.
+        let proofStore = FileSnapshotStore(directoryURL: output.appendingPathComponent(UUID().uuidString))
 
         func snapshot(_ service: ServiceKind, session: Double, total: Double) -> ServiceSnapshot {
             let keys = service == .claude ? ["current-session", "weekly-all-models"] : ["five-hour-limit", "weekly-limit"]
@@ -53,9 +122,12 @@ private struct ProofSnapshots: SnapshotPersisting {
         let analyticsDefaults = UserDefaults(suiteName: domain + ".analytics")!
         analyticsDefaults.set(false, forKey: "projectAnalyticsEnabled")
         let proofAccounts = ProofAccounts(accounts: [chatGPT, primary, second] + extras)
-        let model = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let model = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                              analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         let renderer = AppDelegate(model: model)
+        precondition(!model.canShowInDashboard(model.dashboardState.service(.grok)))
+        precondition(!model.canShowInDashboard(model.dashboardState.service(.openCodeGo)))
+        try checkCapacityNotices(model: model, output: output)
         precondition(!model.isRefreshing)
         precondition(model.statusMenuAccountArrangement == .compact)
         var records: [[String: Any]] = []
@@ -126,12 +198,12 @@ private struct ProofSnapshots: SnapshotPersisting {
         precondition(updatedImage?.size.width == 52 && updatedImage?.size.height == 16)
         precondition(model.menuBarAccountSelection == selectionBeforeLayoutChange && !model.isRefreshing)
         _ = try render("two-by-provider-without-refresh")
-        let restored = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let restored = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                 analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(restored.statusMenuAccountArrangement == .byProvider)
         precondition(restored.statusMenuAccountLayout.columnCount == 2 && restored.statusMenuAccountLayout.rowCount == 1)
         defaults.set("unknown", forKey: "statusMenuAccountArrangement")
-        let invalidPreference = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let invalidPreference = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                          analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(invalidPreference.statusMenuAccountArrangement == .compact)
         model.setStatusMenuAccountArrangement(.compact)
@@ -169,7 +241,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         precondition(updatedImage?.size.width == 176)
         precondition(model.menuBarAccountSelection == selectionBeforeLimitChange && !model.isRefreshing)
         let accountImage = try render("patrick-by-account-both", dark: true)
-        let restoredAccountLayout = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let restoredAccountLayout = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                             analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(restoredAccountLayout.statusMenuAccountArrangement == .byAccount)
         precondition(restoredAccountLayout.statusMenuAccountLayout.columnCount == 3)
@@ -229,7 +301,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         precondition(model.statusMenuAccounts.count == 3)
 
         defaults.set(true, forKey: "openCodeGoEnabled")
-        let threeProviders = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let threeProviders = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                      analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(threeProviders.statusMenuAccounts.count == 4)
         precondition(threeProviders.statusMenuAccountLayout.rowCount == 2)
@@ -257,7 +329,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         var partialChatGPT = chatGPT
         partialChatGPT.snapshot = ServiceSnapshot(service: .chatGPT, capturedAt: .now, pageTitle: "Synthetic partial limits",
             url: ServiceKind.chatGPT.usageURL.absoluteString, metrics: chatGPT.snapshot!.metrics.filter { $0.key == "weekly-limit" })
-        let partialModel = AppModel(snapshotStore: ProofSnapshots(), accountStore: ProofAccounts(accounts: [partialChatGPT, primary, second]),
+        let partialModel = AppModel(snapshotStore: proofStore, accountStore: ProofAccounts(accounts: [partialChatGPT, primary, second]),
                                     analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(partialModel.statusMenuScores(for: chatGPT.id).session == nil)
         precondition(partialModel.statusMenuScores(for: chatGPT.id).total == 0.99)
@@ -274,7 +346,7 @@ private struct ProofSnapshots: SnapshotPersisting {
             url: ServiceKind.claude.usageURL.absoluteString,
             metrics: second.snapshot!.metrics.filter { $0.key == "weekly-all-models" })
         defaults.set(false, forKey: "openCodeGoEnabled")
-        let ultraModel = AppModel(snapshotStore: ProofSnapshots(), accountStore: ProofAccounts(accounts: [chatGPT, primary, ultra]),
+        let ultraModel = AppModel(snapshotStore: proofStore, accountStore: ProofAccounts(accounts: [chatGPT, primary, ultra]),
                                   analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         ultraModel.hideMenuBarAccount(chatGPT.id, for: .chatGPT)
         ultraModel.setMenuBarAccount(primary.id, for: .claude)
@@ -324,7 +396,7 @@ private struct ProofSnapshots: SnapshotPersisting {
         defaults.set([ServiceKind.chatGPT.rawValue: [],
                       ServiceKind.claude.rawValue: [primary.id.uuidString, second.id.uuidString]], forKey: "menuBarSelectionIDs")
         defaults.set(false, forKey: "openCodeGoEnabled")
-        let claudeOnly = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let claudeOnly = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                   analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         claudeOnly.setStatusMenuAccountArrangement(.byAccount)
         claudeOnly.setStatusMenuLimitDisplay(.both)
@@ -342,13 +414,30 @@ private struct ProofSnapshots: SnapshotPersisting {
             try bitmap.representation(using: .png, properties: [:])!
                 .write(to: output.appendingPathComponent("claude-only-two-accounts-\(scale)x.png"))
         }
+        let selection = claudeOnly.menuBarAccountSelection
+        let beforeHiding = claudeOnly.dashboardState
+        claudeOnly.setAccountVisible(primary.id, false)
+        precondition(claudeOnly.dashboardState == beforeHiding && !claudeOnly.isRefreshing)
+        precondition(claudeOnly.statusMenuAccounts.map(\.accountID) == [second.id])
+        precondition(claudeOnly.dashboardServices.allSatisfy { $0.accountID != primary.id })
+        precondition(claudeOnly.providerSettingsServices(for: .claude).contains { $0.accountID == primary.id })
+        precondition(claudeOnly.lastRefreshText == "8 accounts out of date")
+        let relaunched = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
+                                  analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
+        precondition(relaunched.statusMenuAccounts.map(\.accountID) == [second.id])
+        precondition(relaunched.menuBarAccountSelection == selection)
+        relaunched.setAccountVisible(primary.id, true)
+        precondition(relaunched.statusMenuAccounts.map(\.accountID) == [primary.id, second.id])
+        claudeOnly.setAccountVisible(primary.id, true)
+        precondition(claudeOnly.dashboardServices.count == 9 && claudeOnly.menuBarAccountSelection == selection)
+        print("PASS: independent account visibility, retained data, stale count, saved order and relaunch")
         claudeOnly.hideMenuBarAccount(primary.id, for: .claude)
         claudeOnly.hideMenuBarAccount(second.id, for: .claude)
         precondition(claudeOnly.statusMenuAccounts.isEmpty)
         let emptyIcon = claudeRenderer.makeCapacityStatusImage(for: NSAppearance(named: .darkAqua))!
         precondition(emptyIcon.size == NSSize(width: 16, height: 16) && emptyIcon.isTemplate)
         precondition(emptyIcon.tiffRepresentation?.isEmpty == false)
-        let hiddenRestored = AppModel(snapshotStore: ProofSnapshots(), accountStore: proofAccounts,
+        let hiddenRestored = AppModel(snapshotStore: proofStore, accountStore: proofAccounts,
                                      analytics: ProjectAnalyticsModel(defaults: analyticsDefaults, home: output))
         precondition(hiddenRestored.statusMenuAccounts.isEmpty)
         precondition(hiddenRestored.dashboardState.services.contains { $0.accountID == chatGPT.id })

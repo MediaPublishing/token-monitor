@@ -6,7 +6,16 @@ struct DashboardPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(model.dashboardServices, id: \.accountID) { status in
+            let services = model.dashboardServices
+            if services.isEmpty {
+                HStack {
+                    Text("Choose accounts to show in Providers.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Manage accounts") { model.showSettingsInPopover() }
+                }
+                .padding(8)
+            }
+            ForEach(services, id: \.accountID) { status in
                 ServiceSectionView(status: status)
                     .id(status.accountID.uuidString)
             }
@@ -35,7 +44,9 @@ struct ServiceSectionView: View {
                     .lineLimit(1)
                     .help(status.accountName)
 
-                StateBadgeView(status: status.connectionStatus)
+                StateBadgeView(status: status.monitoring.loginRequired && !isRefreshing ? .authRequired : status.connectionStatus,
+                               notice: status.capacityNotice, atRisk: forecast != nil)
+                    .fixedSize()
 
                 Spacer()
 
@@ -43,7 +54,7 @@ struct ServiceSectionView: View {
                     refreshOrConnect()
                 } label: {
                     ZStack {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: status.needsLogin ? "person.crop.circle.badge.plus" : "arrow.clockwise")
                             .font(.system(size: 12, weight: .semibold))
                             .opacity(isRefreshing ? 0 : 1)
                         if isRefreshing {
@@ -56,25 +67,33 @@ struct ServiceSectionView: View {
                 .buttonStyle(.bordered)
                 .clipShape(Circle())
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(status.connectionStatus == .authRequired ? "Connect \(status.accountName)" : "Refresh \(status.accountName)")
+                .accessibilityLabel(status.needsLogin ? "Connect \(status.accountName)" : "Refresh \(status.accountName)")
                 .accessibilityValue(isRefreshing ? "Refreshing" : "")
-                .help(status.connectionStatus == .authRequired ? "Connect" : "Refresh")
+                .help(status.needsLogin ? "Connect" : "Refresh")
             }
 
-            Text(model.stateDescription(for: status))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(model.stateDescription(for: status))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(model.stateDescription(for: status))
+                if status.needsLogin && !isRefreshing {
+                    Button(status.snapshot == nil ? "Connect" : "Reconnect") { refreshOrConnect() }
+                        .buttonStyle(.link).font(.caption2)
+                } else if status.monitoring.failures > 0 && !isRefreshing && model.isPopoverVisible {
+                    StatusLink(service: status.service)
+                } else if let forecast {
+                    Text(forecast).font(.caption2.weight(.medium)).foregroundStyle(.orange).lineLimit(1)
+                        .layoutPriority(1)
+                        .help("Estimate based on recent usage in this window. It may change.")
+                }
+            }
 
             if let snapshot = status.snapshot, !visibleMetrics(from: snapshot).isEmpty {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(visibleMetrics(from: snapshot)) { metric in
-                        MetricCardView(metric: metric)
-                    }
-                }
-                if status.service == .chatGPT {
-                    BankedResetsView(inventory: snapshot.bankedResets, snapshotDate: snapshot.capturedAt) {
-                        model.openLogin(accountID: status.accountID)
+                        MetricCardView(metric: metric, capturedAt: snapshot.capturedAt, isCurrent: status.connectionStatus == .healthy)
                     }
                 }
             } else if status.snapshot?.quotaAvailability == .notReported {
@@ -102,6 +121,14 @@ struct ServiceSectionView: View {
                         .fill(Color(nsColor: .controlBackgroundColor))
                 )
             }
+            if let snapshot = status.snapshot, status.service.supportsResetGrants,
+               status.service == .chatGPT || snapshot.bankedResets != nil {
+                BankedResetsView(reminders: model.resetReminders, accountID: status.accountID,
+                                 service: status.service, inventory: snapshot.bankedResets,
+                                 snapshotDate: snapshot.capturedAt, isCurrent: status.connectionStatus == .healthy) {
+                    model.openLogin(accountID: status.accountID)
+                }
+            }
         }
         .padding(.vertical, 8)
         .overlay(alignment: .bottom) {
@@ -114,8 +141,12 @@ struct ServiceSectionView: View {
         return false
     }
 
+    private var forecast: String? {
+        status.connectionStatus == .healthy ? status.monitoring.warning(at: Date()) : nil
+    }
+
     private func refreshOrConnect() {
-        if status.connectionStatus == .authRequired {
+        if status.needsLogin {
             model.openLogin(accountID: status.accountID)
         } else {
             model.refresh(status.accountID, trigger: .manual, force: true)
@@ -175,8 +206,20 @@ struct ServiceSectionView: View {
     }
 }
 
+extension CapacityNotice {
+    var displayColor: Color {
+        switch self {
+        case .unavailable: return .secondary
+        case .low: return .orange
+        case .exhausted: return .red
+        }
+    }
+}
+
 private struct StateBadgeView: View {
     let status: ServiceConnectionStatus
+    let notice: CapacityNotice?
+    let atRisk: Bool
 
     var body: some View {
         Text(label)
@@ -190,7 +233,7 @@ private struct StateBadgeView: View {
     private var label: String {
         switch status {
         case .healthy:
-            return "Healthy"
+            return notice?.label ?? (atRisk ? "Pace warning" : "Healthy")
         case .refreshing:
             return "Refreshing"
         case .stale:
@@ -205,7 +248,7 @@ private struct StateBadgeView: View {
     private var color: Color {
         switch status {
         case .healthy:
-            return .green
+            return notice?.displayColor ?? (atRisk ? .orange : .green)
         case .refreshing:
             return .blue
         case .stale:
@@ -220,6 +263,8 @@ private struct StateBadgeView: View {
 
 private struct MetricCardView: View {
     let metric: UsageMetric
+    let capturedAt: Date
+    let isCurrent: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -236,11 +281,12 @@ private struct MetricCardView: View {
                 ProgressTrack(progress: progress, tint: tintColor)
             }
 
-            if let subtitle = metric.displaySubtitle {
+            if let subtitle = metric.resetLabel(capturedAt: capturedAt) {
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .help(metric.subtitle ?? subtitle)
             } else {
                 Spacer(minLength: 0)
@@ -255,7 +301,7 @@ private struct MetricCardView: View {
         case "five-hour-limit":
             return "5 hour"
         case "weekly-limit":
-            return "Weekly"
+            return metric.title == "Shared weekly" ? metric.title : "Weekly"
         case "spark-five-hour-limit":
             return "Codex 5 hour"
         case "spark-weekly-limit":
@@ -290,6 +336,7 @@ private struct MetricCardView: View {
     }
 
     private var tintColor: Color {
+        guard isCurrent else { return .secondary }
         guard let progress = availableProgress else {
             return .blue
         }

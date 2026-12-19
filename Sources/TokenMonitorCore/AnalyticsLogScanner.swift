@@ -16,7 +16,7 @@ public struct AnalyticsLogParser {
     private let since: Date
     private var result = AnalyticsParsedLog()
     private var threadID = ""
-    private var previous: RecordedTokens?
+    private var previousByThread: [String: RecordedTokens] = [:]
     private var model = ""
     private var claudeMessages: [String: AnalyticsUsage] = [:]
 
@@ -50,7 +50,11 @@ public struct AnalyticsLogParser {
         let type = row["type"] as? String
         guard let payload = row["payload"] as? [String: Any] else { return }
         if type == "session_meta" {
-            guard let id = payload["id"] as? String ?? payload["session_id"] as? String else { return }
+            model = ""
+            guard let id = payload["id"] as? String ?? payload["session_id"] as? String, !id.isEmpty else {
+                threadID = ""
+                return
+            }
             threadID = "codex:" + id
             let source = payload["source"] as? [String: Any]
             let subagent = source?["subagent"] as? [String: Any]
@@ -63,13 +67,16 @@ public struct AnalyticsLogParser {
         }
         if type == "turn_context" { model = payload["model"] as? String ?? model; return }
         guard type == "event_msg", payload["type"] as? String == "token_count",
-              let info = payload["info"] as? [String: Any],
-              let values = info["total_token_usage"] as? [String: Any],
-              let total = codexTokens(values), let timestamp = date(row["timestamp"]), !threadID.isEmpty else { return }
+              let info = payload["info"] as? [String: Any], info["total_token_usage"] != nil else { return }
+        guard let values = info["total_token_usage"] as? [String: Any],
+              let total = codexTokens(values), let timestamp = date(row["timestamp"]), !threadID.isEmpty else {
+            result.omitted += 1
+            return
+        }
+        let previous = previousByThread.updateValue(total, forKey: threadID)
         let delta: RecordedTokens
         if let previous {
             guard let increase = total.increase(over: previous) else {
-                self.previous = total
                 result.omitted += 1
                 return
             }
@@ -80,11 +87,9 @@ public struct AnalyticsLogParser {
             if total != last { result.omitted += 1 }
         } else {
             // Without a baseline, a cumulative value cannot be placed in this period.
-            previous = total
             result.omitted += 1
             return
         }
-        previous = total
         guard timestamp >= since, timestamp >= (result.threads[threadID]?.createdAt ?? .distantPast), delta.total > 0 else { return }
         let signature = "\(total.input):\(total.cacheRead):\(total.cacheWrite):\(total.output)"
         result.usage.append(AnalyticsUsage(id: threadID + ":" + signature + ":" + String(timestamp.timeIntervalSince1970), threadID: threadID,
@@ -93,10 +98,14 @@ public struct AnalyticsLogParser {
 
     private mutating func consumeClaude(_ row: [String: Any]) {
         guard row["type"] as? String == "assistant", let message = row["message"] as? [String: Any],
-              let values = message["usage"] as? [String: Any],
-              let id = message["id"] as? String,
-              let timestamp = date(row["timestamp"]), timestamp >= since,
-              let tokens = claudeTokens(values) else { return }
+              message["usage"] != nil else { return }
+        guard let timestamp = date(row["timestamp"]) else { result.omitted += 1; return }
+        guard timestamp >= since else { return }
+        guard let values = message["usage"] as? [String: Any],
+              let id = message["id"] as? String, !id.isEmpty, let tokens = claudeTokens(values) else {
+            result.omitted += 1
+            return
+        }
         let session = row["sessionId"] as? String ?? fallbackID
         threadID = parentID == nil ? "claude:" + session : "claude:" + parentID! + ":" + fallbackID
         result.threads[threadID] = AnalyticsThread(id: threadID, parentID: parentID.map { "claude:" + $0 },

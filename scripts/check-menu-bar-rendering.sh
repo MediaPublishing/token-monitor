@@ -8,11 +8,13 @@ WORK="$ROOT/.build/menu-bar-proof"
 CORE="$WORK/core"
 APP="$WORK/MenuBarProof.app"
 mkdir -p "$CORE" "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/Resources"
+ditto "$ROOT/Sources/TokenMonitorApp/Resources/ProviderLogos" "$APP/Contents/Resources/ProviderLogos"
 swiftc -swift-version 6 -sdk "$SDK" -emit-library -emit-module -module-name TokenMonitorCore \
     Sources/TokenMonitorCore/*.swift -emit-module-path "$CORE/TokenMonitorCore.swiftmodule" -o "$CORE/libTokenMonitorCore.dylib"
 sources=()
 while IFS= read -r file; do sources+=("$file"); done < <(
-    rg --files Sources/TokenMonitorApp -g '*.swift' | rg -v 'TokenMonitorApplication.swift'
+    find Sources/TokenMonitorApp -name '*.swift' ! -name TokenMonitorApplication.swift
 )
 swiftc -swift-version 6 -D MAS_BUILD -sdk "$SDK" -parse-as-library -I "$CORE" -L "$CORE" -lTokenMonitorCore \
     -Xlinker -rpath -Xlinker "$CORE" "${sources[@]}" scripts/check-menu-bar-rendering.swift \

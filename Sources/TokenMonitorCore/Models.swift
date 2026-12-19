@@ -4,6 +4,12 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
     case claude
     case chatGPT = "chatgpt"
     case openCodeGo = "opencode-go"
+    case gemini
+    case grok = "grok-bot"
+
+    public var isUsageDashboard: Bool { self == .gemini || self == .grok }
+
+    public var supportsResetGrants: Bool { self == .chatGPT || self == .claude }
 
     public var displayOrder: Int {
         switch self {
@@ -13,6 +19,8 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return 1
         case .openCodeGo:
             return 2
+        case .gemini: return 3
+        case .grok: return 4
         }
     }
 
@@ -24,6 +32,8 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return "ChatGPT"
         case .openCodeGo:
             return "OpenCode Go"
+        case .gemini: return "Gemini"
+        case .grok: return "Grok Bot"
         }
     }
 
@@ -35,6 +45,8 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return URL(string: "https://chatgpt.com/codex/cloud/settings/usage")!
         case .openCodeGo:
             return OpenCodeGoNavigation.accountURL
+        case .gemini: return URL(string: "https://gemini.google.com/app")!
+        case .grok: return URL(string: "https://grok.com/dashboard")!
         }
     }
 
@@ -46,6 +58,7 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return "ChatGPT login required"
         case .openCodeGo:
             return "OpenCode Go login required"
+        case .gemini, .grok: return "\(displayName) login required"
         }
     }
 
@@ -57,6 +70,8 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return UUID(uuidString: "2AA8D9AD-9434-4CE0-8329-F51C5FA36627")!
         case .openCodeGo:
             return UUID(uuidString: "C4BBE7F3-4F4D-4CA4-97D9-B28ECF4316A2")!
+        case .gemini: return UUID(uuidString: "93D940F6-B73E-4AE1-A536-6E909630F045")!
+        case .grok: return UUID(uuidString: "AA6292B2-29D1-45EF-BCE9-9C34495661B1")!
         }
     }
 }
@@ -147,6 +162,72 @@ public struct UsageMetric: Codable, Equatable, Identifiable, Sendable {
             return "Separate Fable limit"
         }
         return compactResetText(subtitle)
+    }
+
+    /// A rounded countdown is display-only, never a grant deadline.
+    public func resetLabel(capturedAt: Date, timeZone: TimeZone = .current) -> String? {
+        guard let label = displaySubtitle else { return nil }
+        guard label.hasPrefix("Reset: ") else { return label }
+        // A UTC calendar date alone does not specify an instant for conversion to local time.
+        if let raw = subtitle?.firstMatch(of: /^Resets?:? ([A-Za-z]{3,9} \d{1,2}, \d{4}) \(UTC\)$/) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "MMM d, yyyy"
+            if let day = formatter.date(from: String(raw.1)) {
+                formatter.dateFormat = "EEE d MMM 'UTC'"
+                return "Reset: \(formatter.string(from: day))"
+            }
+        }
+        guard let (date, estimated) = resetInstant(capturedAt: capturedAt, timeZone: timeZone) else { return label }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = estimated ? "EEE d MMM '≈'HH:mm" : "EEE d MMM HH:mm"
+        return "Reset: \(formatter.string(from: date))"
+    }
+
+    func resetInstant(capturedAt: Date, timeZone: TimeZone = .current) -> (date: Date, estimated: Bool)? {
+        guard let label = displaySubtitle, label.hasPrefix("Reset: "),
+              subtitle?.hasSuffix("(UTC)") != true else { return nil }
+        let value = String(label.dropFirst(7))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let date: Date
+        let estimated: Bool
+        if let match = value.wholeMatch(of: /(?:in )?(?:(\d{1,2}) *(?:d|Tg\.?|T) *)?(?:(\d{1,2})(?:h|Std) *)?(?:(\d{1,3})(?:min|m))?/),
+           match.2 != nil || match.3 != nil {
+            let days = match.1.flatMap { Int($0) } ?? 0
+            let hours = match.2.flatMap { Int($0) } ?? 0
+            let minutes = match.3.flatMap { Int($0) } ?? 0
+            date = capturedAt.addingTimeInterval(TimeInterval((days * 24 + hours) * 3600 + minutes * 60))
+            estimated = true
+        } else if let match = value.wholeMatch(of: /(?:([A-Za-z]{2,3})\.? )?(\d{1,2}):(\d{2})(?: Uhr)?/) {
+            let weekdays = ["Sun": 1, "Mon": 2, "Tue": 3, "Wed": 4, "Thu": 5, "Fri": 6, "Sat": 7,
+                            "So": 1, "Mo": 2, "Di": 3, "Mi": 4, "Do": 5, "Fr": 6, "Sa": 7]
+            var clock = DateComponents()
+            if let name = match.1 {
+                guard let weekday = weekdays[String(name).capitalized] else { return nil }
+                clock.weekday = weekday
+            }
+            guard let hour = Int(match.2), hour < 24,
+                  let minute = Int(match.3), minute < 60 else { return nil }
+            clock.hour = hour
+            clock.minute = minute
+            guard let start = calendar.dateInterval(of: .minute, for: capturedAt)?.start,
+                  let next = calendar.nextDate(after: start.addingTimeInterval(-1), matching: clock,
+                                               matchingPolicy: .strict),
+                  next.timeIntervalSince(start) < (clock.weekday == nil ? 26 : 170) * 3600 else { return nil }
+            date = next
+            estimated = false
+        } else {
+            let year = subtitle?.firstMatch(of: /\b20\d{2}\b/).map { String($0.output) }
+            let absolute = year.map { value.replacingOccurrences(of: #" (?=\d{1,2}:\d{2})"#, with: " \($0) ", options: .regularExpression) } ?? value
+            guard let parsed = BankedResetParser.expiryDate(absolute, now: capturedAt, timeZone: timeZone) else { return nil }
+            date = parsed
+            estimated = false
+        }
+        return (date, estimated)
     }
 
     private func compactResetText(_ text: String) -> String {
@@ -276,6 +357,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
             return remainingScore(for: "weekly-all-models")
         case .openCodeGo:
             return remainingScore(for: "weekly-usage")
+        case .gemini, .grok: return remainingScore(for: "weekly-limit")
         }
     }
 
@@ -287,6 +369,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
             return remainingScore(for: "current-session")
         case .openCodeGo:
             return remainingScore(for: "rolling-usage")
+        case .gemini, .grok: return remainingScore(for: "five-hour-limit")
         }
     }
 
@@ -299,6 +382,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
             relevantKeys = ["current-session", "weekly-all-models", "weekly-sonnet", "claude-design"]
         case .openCodeGo:
             relevantKeys = ["rolling-usage", "weekly-usage", "monthly-usage"]
+        case .gemini, .grok: relevantKeys = ["five-hour-limit", "weekly-limit"]
         }
 
         let scores = relevantKeys.compactMap { key -> Double? in
@@ -339,6 +423,45 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
 
         return progress
     }
+
+    var primaryWindows: [(window: CapacityNotice.Window, metric: UsageMetric, remaining: Double)] {
+        // A model-specific allowance is not evidence of an account-wide limit.
+        let windows: [(CapacityNotice.Window, String)]
+        switch service {
+        case .chatGPT, .gemini, .grok: windows = [(.session, "five-hour-limit"), (.weekly, "weekly-limit")]
+        case .claude: windows = [(.session, "current-session"), (.weekly, "weekly-all-models")]
+        case .openCodeGo: windows = [(.session, "rolling-usage"), (.weekly, "weekly-usage"), (.monthly, "monthly-usage")]
+        }
+        return windows.compactMap { window, key in
+            guard let metric = metric(for: key), let progress = metric.progress, (0...1).contains(progress),
+                  let score = remainingScore(for: key), (0...1).contains(score) else { return nil }
+            return (window, metric, score)
+        }
+    }
+
+    fileprivate var primaryLimitNotice: CapacityNotice? {
+        guard let lowest = primaryWindows.min(by: { $0.remaining < $1.remaining }) else { return .unavailable }
+        guard lowest.remaining < 0.25 else { return nil }
+        return lowest.remaining == 0 ? .exhausted(lowest.window) : .low(lowest.window)
+    }
+}
+
+public enum CapacityNotice: Equatable, Sendable {
+    public enum Window: String, Sendable {
+        case session = "Session", weekly = "Weekly", monthly = "Monthly"
+    }
+
+    case unavailable
+    case low(Window)
+    case exhausted(Window)
+
+    public var label: String {
+        switch self {
+        case .unavailable: "Limits unknown"
+        case .low(let window): "\(window.rawValue) low"
+        case .exhausted(let window): "\(window.rawValue) exhausted"
+        }
+    }
 }
 
 public enum UsageParseError: Error, Equatable, Sendable {
@@ -378,6 +501,8 @@ public struct ServiceStatus: Equatable, Sendable {
     public let service: ServiceKind
     public var snapshot: ServiceSnapshot?
     public var refreshState: RefreshState
+    public internal(set) var monitoring = AccountMonitoring()
+    public var needsLogin: Bool { connectionStatus == .authRequired || monitoring.loginRequired }
 
     public init(service: ServiceKind, snapshot: ServiceSnapshot?, refreshState: RefreshState,
                 accountID: UUID? = nil, accountName: String? = nil, isPrimary: Bool = true) {
@@ -404,6 +529,12 @@ public struct ServiceStatus: Equatable, Sendable {
         }
     }
 
+    public var capacityNotice: CapacityNotice? {
+        guard connectionStatus == .healthy else { return nil }
+        guard let snapshot, snapshot.service == service else { return .unavailable }
+        return snapshot.primaryLimitNotice
+    }
+
     public var lastSuccessfulRefresh: Date? {
         switch refreshState {
         case let .success(lastSuccess), let .stale(lastSuccess, _):
@@ -418,17 +549,11 @@ public struct ServiceStatus: Equatable, Sendable {
     public func shouldSkipAutomaticRefresh(trigger: RefreshTrigger) -> Bool {
         switch trigger {
         case .launch, .background:
+            if case .refreshing(trigger: .login) = refreshState { return true }
             if trigger == .launch && service == .openCodeGo {
                 return false
             }
-            if case .authRequired = refreshState, snapshot == nil {
-                return true
-            }
-            if case let .stale(_, message) = refreshState,
-               message.localizedCaseInsensitiveContains("login required") {
-                return true
-            }
-            return false
+            return needsLogin
         case .manual, .popover, .login:
             return false
         }
