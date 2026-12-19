@@ -6,8 +6,15 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
     case openCodeGo = "opencode-go"
     case gemini
     case grok = "grok-bot"
+    case antigravity
 
     public var isUsageDashboard: Bool { self == .gemini || self == .grok }
+
+    /// Read from a local command line tool instead of a web session.
+    public var readsLocalCommand: Bool { self == .antigravity }
+
+    /// Shown and refreshed only after the first successful read.
+    public var isOptInProvider: Bool { isUsageDashboard || readsLocalCommand }
 
     public var supportsResetGrants: Bool { self == .chatGPT || self == .claude }
 
@@ -21,6 +28,7 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return 2
         case .gemini: return 3
         case .grok: return 4
+        case .antigravity: return 5
         }
     }
 
@@ -34,6 +42,7 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return "OpenCode Go"
         case .gemini: return "Gemini"
         case .grok: return "Grok Bot"
+        case .antigravity: return "Antigravity"
         }
     }
 
@@ -47,6 +56,7 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return OpenCodeGoNavigation.accountURL
         case .gemini: return URL(string: "https://gemini.google.com/app")!
         case .grok: return URL(string: "https://grok.com/dashboard")!
+        case .antigravity: return URL(string: "https://antigravity.google/docs/cli/commands/usage")!
         }
     }
 
@@ -59,6 +69,7 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
         case .openCodeGo:
             return "OpenCode Go login required"
         case .gemini, .grok: return "\(displayName) login required"
+        case .antigravity: return "Sign in with agy in Terminal"
         }
     }
 
@@ -72,6 +83,7 @@ public enum ServiceKind: String, CaseIterable, Codable, Sendable {
             return UUID(uuidString: "C4BBE7F3-4F4D-4CA4-97D9-B28ECF4316A2")!
         case .gemini: return UUID(uuidString: "93D940F6-B73E-4AE1-A536-6E909630F045")!
         case .grok: return UUID(uuidString: "AA6292B2-29D1-45EF-BCE9-9C34495661B1")!
+        case .antigravity: return UUID(uuidString: "DE8F5F8C-B736-42CD-82B0-DE34A9015E88")!
         }
     }
 }
@@ -357,7 +369,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
             return remainingScore(for: "weekly-all-models")
         case .openCodeGo:
             return remainingScore(for: "weekly-usage")
-        case .gemini, .grok: return remainingScore(for: "weekly-limit")
+        case .gemini, .grok, .antigravity: return remainingScore(for: "weekly-limit")
         }
     }
 
@@ -369,7 +381,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
             return remainingScore(for: "current-session")
         case .openCodeGo:
             return remainingScore(for: "rolling-usage")
-        case .gemini, .grok: return remainingScore(for: "five-hour-limit")
+        case .gemini, .grok, .antigravity: return remainingScore(for: "five-hour-limit")
         }
     }
 
@@ -382,7 +394,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
             relevantKeys = ["current-session", "weekly-all-models", "weekly-sonnet", "claude-design"]
         case .openCodeGo:
             relevantKeys = ["rolling-usage", "weekly-usage", "monthly-usage"]
-        case .gemini, .grok: relevantKeys = ["five-hour-limit", "weekly-limit"]
+        case .gemini, .grok, .antigravity: relevantKeys = ["five-hour-limit", "weekly-limit"]
         }
 
         let scores = relevantKeys.compactMap { key -> Double? in
@@ -428,7 +440,7 @@ public struct ServiceSnapshot: Codable, Equatable, Sendable {
         // A model-specific allowance is not evidence of an account-wide limit.
         let windows: [(CapacityNotice.Window, String)]
         switch service {
-        case .chatGPT, .gemini, .grok: windows = [(.session, "five-hour-limit"), (.weekly, "weekly-limit")]
+        case .chatGPT, .gemini, .grok, .antigravity: windows = [(.session, "five-hour-limit"), (.weekly, "weekly-limit")]
         case .claude: windows = [(.session, "current-session"), (.weekly, "weekly-all-models")]
         case .openCodeGo: windows = [(.session, "rolling-usage"), (.weekly, "weekly-usage"), (.monthly, "monthly-usage")]
         }

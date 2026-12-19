@@ -96,7 +96,7 @@ public extension ServiceKind {
         switch self {
         case .chatGPT: URL(string: "https://status.openai.com/")!
         case .claude: URL(string: "https://status.claude.com/")!
-        case .gemini: URL(string: "https://www.google.com/appsstatus/dashboard/")!
+        case .gemini, .antigravity: URL(string: "https://www.google.com/appsstatus/dashboard/")!
         case .grok: URL(string: "https://status.x.ai/")!
         case .openCodeGo: URL(string: "https://status.opencode.ai/")!
         }

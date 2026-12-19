@@ -10,6 +10,7 @@ struct CapacityNoticeTests {
         case .chatGPT: parser = ChatGPTUsageParser()
         case .openCodeGo: parser = OpenCodeGoUsageParser()
         case .gemini, .grok: parser = DashboardUsageParser(service: service)
+        case .antigravity: throw UsageParseError.unsupportedLayout("Antigravity is read from agy usage, not a page")
         }
         let page = ServicePageExtract(service: service, pageTitle: "Usage",
             url: service == .openCodeGo ? "https://opencode.ai/console/wrk_demo/go" : service.usageURL.absoluteString,

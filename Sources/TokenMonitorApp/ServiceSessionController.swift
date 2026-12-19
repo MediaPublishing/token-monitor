@@ -77,7 +77,8 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
             parser = ChatGPTUsageParser()
         case .openCodeGo:
             parser = OpenCodeGoUsageParser()
-        case .gemini, .grok:
+        case .gemini, .grok, .antigravity:
+            // Antigravity is read by AntigravityUsageReader. This parser rejects it.
             parser = DashboardUsageParser(service: service)
         }
         self.dataStore = dataStore
@@ -709,6 +710,9 @@ private func serviceWebsiteHosts(_ service: ServiceKind) -> [String] {
         // Dashboard accounts always have a dedicated store. Never clear SSO
         // domains in the shared store if that invariant changes.
         return []
+    case .antigravity:
+        // Read with agy, never through a web session.
+        return []
     }
 }
 
@@ -801,6 +805,9 @@ private extension ServicePageExtract {
 
 func extractionScript(for service: ServiceKind, navigate: Bool = false, retry: Bool = false) -> String {
     switch service {
+    case .antigravity:
+        // Read with agy, never from a page. Return an empty extract.
+        return #"JSON.stringify({service: "\#(service.rawValue)", pageTitle: "", url: "", bodyText: "", segments: []});"#
     case .gemini, .grok:
         return #"""
         (() => {

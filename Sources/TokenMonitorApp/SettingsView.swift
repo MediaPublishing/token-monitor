@@ -147,7 +147,7 @@ struct SettingsView: View {
 
     private var providerSettingsCard: some View {
         settingsCard("Providers", spacing: compact ? 1 : 4, visibilityHeading: true) {
-            ForEach([ServiceKind.chatGPT, .claude, .gemini, .grok, .openCodeGo], id: \.self) { service in
+            ForEach(Self.providerServices, id: \.self) { service in
                 ForEach(Array(model.providerSettingsServices(for: service).enumerated()), id: \.element.accountID) { index, status in
                     HStack(spacing: 8) {
                         ProviderLogoView(service: service)
@@ -159,7 +159,7 @@ struct SettingsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
-                        .help("\(service.displayName): \(status.accountName)")
+                        .help(providerHelp(for: status))
                         Text(providerStatusLabel(for: status))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(providerStatusColor(for: status))
@@ -204,8 +204,10 @@ struct SettingsView: View {
                                 Button("Hide from menu bar") { model.hideMenuBarAccount(status.accountID, for: service) }
                             }
                             Divider()
-                            Button("Switch account...") {
-                                model.openLogin(accountID: status.accountID, replacingExistingSession: true)
+                            if !service.readsLocalCommand {
+                                Button("Switch account...") {
+                                    model.openLogin(accountID: status.accountID, replacingExistingSession: true)
+                                }
                             }
                             Button("Disconnect", role: .destructive) {
                                 model.disconnect(accountID: status.accountID)
@@ -221,7 +223,8 @@ struct SettingsView: View {
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .frame(width: 22)
-                        if index == 0 {
+                        // agy has one sign-in, so Antigravity has no additional accounts.
+                        if index == 0 && !service.readsLocalCommand {
                             Button { model.addAccount(for: service) } label: {
                                 Image(systemName: "plus").frame(width: 22, height: 24)
                             }
@@ -249,6 +252,15 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private static var providerServices: [ServiceKind] {
+        #if MAS_BUILD
+        // The sandboxed build cannot run the agy command line tool.
+        [.chatGPT, .claude, .gemini, .grok, .openCodeGo]
+        #else
+        [.chatGPT, .claude, .gemini, .grok, .antigravity, .openCodeGo]
+        #endif
     }
 
     private var statusMenuSettingsCard: some View {
@@ -513,9 +525,15 @@ struct SettingsView: View {
         )
     }
 
+    private func providerHelp(for status: ServiceStatus) -> String {
+        // A local reader has no account name worth showing; its last result explains more.
+        let detail = status.service.readsLocalCommand ? model.stateDescription(for: status) : status.accountName
+        return "\(status.service.displayName): \(detail)"
+    }
+
     private func providerStatusLabel(for status: ServiceStatus) -> String {
         if status.monitoring.loginRequired { return "Needs login" }
-        if status.service.isUsageDashboard && status.snapshot == nil { return "Not connected" }
+        if status.service.isOptInProvider && status.snapshot == nil { return "Not connected" }
         if status.service == .openCodeGo && !model.openCodeGoEnabled {
             return "Not connected"
         }
@@ -524,7 +542,7 @@ struct SettingsView: View {
 
     private func providerStatusColor(for status: ServiceStatus) -> Color {
         if status.monitoring.loginRequired { return .orange }
-        if status.service.isUsageDashboard && status.snapshot == nil { return .secondary }
+        if status.service.isOptInProvider && status.snapshot == nil { return .secondary }
         if status.service == .openCodeGo && !model.openCodeGoEnabled {
             return .secondary
         }

@@ -233,7 +233,9 @@ final class AppModel: ObservableObject {
             let status = dashboardState.account(account.id)
             if trigger == .background {
                 if let deadline = status?.monitoring.retryAfter, deadline > Date() { continue }
-                if let last = status?.lastSuccessfulRefresh, Date().timeIntervalSince(last) < 240 { continue }
+                // agy writes a log file per run, so its limits are read less often.
+                let minimumAge: TimeInterval = account.service.readsLocalCommand ? 840 : 240
+                if let last = status?.lastSuccessfulRefresh, Date().timeIntervalSince(last) < minimumAge { continue }
             }
             if trigger == .manual && !isAccountVisible(account.id) && popoverScreen == .dashboard { continue }
             refresh(account.id, trigger: trigger)
@@ -252,13 +254,13 @@ final class AppModel: ObservableObject {
     }
 
     func canShowInDashboard(_ status: ServiceStatus) -> Bool {
-        if status.service.isUsageDashboard { return status.snapshot != nil }
+        if status.service.isOptInProvider { return status.snapshot != nil }
         if status.service == .openCodeGo { return openCodeGoEnabled && (status.snapshot != nil || !status.isPrimary) }
         return true
     }
 
     var dashboardServices: [ServiceStatus] {
-        let order: [ServiceKind] = [.chatGPT, .claude, .gemini, .grok, .openCodeGo]
+        let order: [ServiceKind] = [.chatGPT, .claude, .gemini, .grok, .antigravity, .openCodeGo]
         return order.flatMap { service in
             dashboardState.services.filter { status in
                 status.service == service && isAccountVisible(status.accountID) && canShowInDashboard(status)
@@ -272,7 +274,7 @@ final class AppModel: ObservableObject {
 
     var statusMenuServices: [ServiceKind] {
         var services: [ServiceKind] = [.chatGPT, .claude]
-        services += [ServiceKind.gemini, .grok].filter { service in
+        services += [ServiceKind.gemini, .grok, .antigravity].filter { service in
             dashboardState.services.contains { $0.service == service && $0.snapshot != nil }
         }
         if openCodeGoEnabled {
@@ -515,7 +517,7 @@ final class AppModel: ObservableObject {
             menuBarAccounts(for: service).compactMap { dashboardState.account($0.id) }
         }.filter { status in
             guard isAccountVisible(status.accountID) else { return false }
-            guard let snapshot = status.snapshot else { return !status.service.isUsageDashboard }
+            guard let snapshot = status.snapshot else { return !status.service.isOptInProvider }
             switch statusMenuLimitDisplay {
             case .session: return snapshot.observedStatusMenuSessionScore != nil
             case .total: return snapshot.observedStatusMenuTotalScore != nil
@@ -880,7 +882,7 @@ final class AppModel: ObservableObject {
 
     private var enabledAccounts: [MonitoredAccount] {
         accounts.filter { account in
-            (!account.service.isUsageDashboard || dashboardState.account(account.id)?.snapshot != nil)
+            (!account.service.isOptInProvider || dashboardState.account(account.id)?.snapshot != nil)
                 && (account.service != .openCodeGo || openCodeGoEnabled)
         }
     }
