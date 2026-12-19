@@ -35,8 +35,9 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     private let isolatedAccount: Bool
     private let diagnosticsStore: DiagnosticsStore
     private let refreshTimeout: Duration
+    private let claudeOrganizationDiscoveryTimeout: Duration
     private let backgroundWebViewFactory: (@MainActor (WKWebViewConfiguration) -> WKWebView)?
-    private let claudeUsageReader: (@MainActor (WKWebView) async throws -> String)?
+    private let claudeUsageReader: (@MainActor (WKWebView, [String: Any]) async throws -> String)?
     private var claudeOrganizationID: String?
     private var lastClaudeOrganizationDiscovery: Date?
     var onClaudeOrganizationsDiscovered: (@MainActor ([ClaudeOrganization]) -> Void)?
@@ -66,13 +67,15 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
          accountID: UUID? = nil,
          claudeOrganizationID: String? = nil,
          refreshTimeout: Duration = .seconds(75),
+         claudeOrganizationDiscoveryTimeout: Duration = .seconds(10),
          backgroundWebViewFactory: (@MainActor (WKWebViewConfiguration) -> WKWebView)? = nil,
-         claudeUsageReader: (@MainActor (WKWebView) async throws -> String)? = nil) {
+         claudeUsageReader: (@MainActor (WKWebView, [String: Any]) async throws -> String)? = nil) {
         self.service = service
         self.accountID = accountID
         self.diagnosticsStore = diagnosticsStore
         self.isolatedAccount = isolatedAccount
         self.refreshTimeout = refreshTimeout
+        self.claudeOrganizationDiscoveryTimeout = claudeOrganizationDiscoveryTimeout
         self.backgroundWebViewFactory = backgroundWebViewFactory
         self.claudeUsageReader = claudeUsageReader
         self.claudeOrganizationID = claudeOrganizationID
@@ -520,12 +523,15 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     }
 
     private func readClaudeUsage(loadToken: UUID, discoveryOnly: Bool = false) async throws -> ClaudeUsageResponse {
+        let arguments: [String: Any] = [
+            "chosenOrganizationID": claudeOrganizationID.map { $0 as Any } ?? NSNull(),
+            "discoveryOnly": discoveryOnly
+        ]
         let payload: String
-        if let claudeUsageReader { payload = try await claudeUsageReader(backgroundWebView) }
+        if let claudeUsageReader { payload = try await claudeUsageReader(backgroundWebView, arguments) }
         else {
             payload = try await backgroundWebView.tm_evaluateJavaScript(ClaudeUsageAPI.script, asynchronous: true,
-                arguments: ["chosenOrganizationID": claudeOrganizationID.map { $0 as Any } ?? NSNull(),
-                            "discoveryOnly": discoveryOnly])
+                arguments: arguments)
         }
         try Task.checkCancellation()
         guard loadToken == currentLoadToken, pendingContinuation != nil else { throw CancellationError() }
@@ -548,7 +554,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 finish.resume()
             }
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: claudeOrganizationDiscoveryTimeout)
                 finish.resume()
             }
         }

@@ -6,6 +6,43 @@ struct ClaudeOrganizationTests {
     private let personal = ClaudeOrganization(id: "aaaaaaaa-0000-0000-0000-000000000001", name: "Personal")
     private let team = ClaudeOrganization(id: "aaaaaaaa-0000-0000-0000-000000000002", name: "Team")
 
+    @Test func sanitizedOrganizationsRequireFullUUIDsAndPreserveOrder() {
+        let invalid = ["", "not-a-uuid", String(repeating: "z", count: 36), personal.id + "\n",
+                       personal.id.replacingOccurrences(of: "-", with: "")]
+            .map { ClaudeOrganization(id: $0, name: "Invalid") }
+        let uppercase = ClaudeOrganization(id: personal.id.uppercased(), name: "Personal")
+        #expect(ClaudeOrganization.sanitized(invalid + [team, uppercase]) == [team, uppercase])
+        #expect(ClaudeOrganization.sanitized([]).isEmpty)
+    }
+
+    @Test func sanitizedNamesAreTrimmedAndEmptyNamesHaveAFallback() {
+        #expect(ClaudeOrganization.sanitized([
+            .init(id: personal.id, name: " \n Personal \t "),
+            .init(id: team.id, name: "\n\t "),
+            .init(id: personal.id, name: "")
+        ]) == [personal, .init(id: team.id, name: "Organization"),
+               .init(id: personal.id, name: "Organization")])
+    }
+
+    @Test func sanitizedNamesAreCappedAtEightyCharacters() {
+        for character in ["x", "🦊", "👩🏽‍💻"] {
+            let name = String(repeating: character, count: 81)
+            let result = ClaudeOrganization.sanitized([.init(id: personal.id, name: " \n" + name + "\t ")])
+            #expect(result == [.init(id: personal.id, name: String(repeating: character, count: 80))])
+        }
+        let boundary = String(repeating: "x", count: 80)
+        #expect(ClaudeOrganization.sanitized([.init(id: personal.id, name: boundary)]).first?.name == boundary)
+    }
+
+    @Test func sanitizedOrganizationsKeepTheFirstTwentyValidEntries() {
+        let organizations = (0..<21).map { index in
+            ClaudeOrganization(id: String(format: "aaaaaaaa-0000-0000-0000-%012d", index), name: "Organization \(index)")
+        }
+        let invalid = Array(repeating: ClaudeOrganization(id: "invalid", name: "Ignored"), count: 21)
+        #expect(ClaudeOrganization.sanitized(invalid + organizations) == Array(organizations.prefix(20)))
+        #expect(ClaudeOrganization.sanitized(Array(organizations.prefix(20))) == Array(organizations.prefix(20)))
+    }
+
     @Test func automaticDoesNotPickAnOrganization() {
         #expect(ClaudeOrganizationChoice.resolve(chosen: nil, available: []) == .automatic)
         #expect(ClaudeOrganizationChoice.resolve(chosen: nil, available: [personal, team]) == .automatic)

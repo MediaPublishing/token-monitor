@@ -8,6 +8,14 @@ public struct ClaudeOrganization: Codable, Equatable, Sendable {
         self.id = id
         self.name = name
     }
+
+    public static func sanitized(_ organizations: [Self]) -> [Self] {
+        organizations.lazy.filter { $0.id.count == 36 && UUID(uuidString: $0.id) != nil }
+            .prefix(20).map { organization in
+                let name = String(organization.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                return Self(id: organization.id, name: name.isEmpty ? "Organization" : name)
+            }
+    }
 }
 
 public enum ClaudeOrganizationChoice: Equatable, Sendable {

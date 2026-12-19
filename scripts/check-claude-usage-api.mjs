@@ -87,6 +87,10 @@ read = await run({}, {organizations:[team, org], discoveryOnly:true});
 assert.equal(read.value.outcome,'available'); assert.equal(read.value.stage,'organizations');
 assert.deepEqual(read.value.organizations,[{id:secondID,name:'Synthetic team'},{id,name:'Synthetic personal'}]);
 assert.deepEqual(read.calls,['/api/organizations']);
+read = await run({}, {organizations:[team, org], discoveryOnly:1});
+assert.equal(read.value.outcome,'available'); assert.equal(read.value.stage,'organizations');
+assert.deepEqual(read.value.organizations,[{id:secondID,name:'Synthetic team'},{id,name:'Synthetic personal'}]);
+assert.deepEqual(read.calls,['/api/organizations']);
 for (const capabilities of [null, []]) {
   read = await run({}, {organizations:[{...org,capabilities}], discoveryOnly:true});
   assert.equal(read.value.organizations.length,1);

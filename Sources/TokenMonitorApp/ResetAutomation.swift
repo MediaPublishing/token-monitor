@@ -26,6 +26,12 @@ final class ResetAutomation: ObservableObject {
 
     func needsVerification(_ id: UUID) -> Bool { reread.remove(id) != nil }
 
+    func forget(_ id: UUID) {
+        pending.removeValue(forKey: id)
+        messages.removeValue(forKey: id)
+        reread.remove(id)
+    }
+
     func check(_ snapshot: ServiceSnapshot, id: UUID, webView: WKWebView) async {
         guard enabled, !Task.isCancelled else { return }
         if let previous = pending.removeValue(forKey: id) {

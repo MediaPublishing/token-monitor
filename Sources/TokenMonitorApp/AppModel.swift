@@ -140,6 +140,7 @@ final class AppModel: ObservableObject {
         sessionCoordinator = SessionCoordinator(diagnosticsStore: diagnosticsStore, accounts: restoredAccounts)
         analytics.performance = diagnosticsStore.performance
         sessionCoordinator.onClaudeOrganizationsDiscovered = { [weak self] accountID, organizations in
+            let organizations = ClaudeOrganization.sanitized(organizations)
             guard let self, let index = self.accounts.firstIndex(where: { $0.id == accountID }),
                   self.accounts[index].claudeOrganizations != organizations else { return }
             self.accounts[index].claudeOrganizations = organizations
@@ -493,6 +494,7 @@ final class AppModel: ObservableObject {
               ClaudeOrganizationChoice.resolve(chosen: organizationID,
                   available: accounts[index].claudeOrganizations ?? []) != .notFound else { return }
         accounts[index].claudeOrganizationID = organizationID
+        ResetAutomation.shared.forget(accountID)
         // The old numbers belong to the previous organization; drop them before the new read.
         if let statusIndex = dashboardState.services.firstIndex(where: { $0.accountID == accountID }) {
             dashboardState.services[statusIndex].snapshot = nil

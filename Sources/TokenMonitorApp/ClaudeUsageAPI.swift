@@ -9,7 +9,7 @@ enum ClaudeUsageAPI {
     let status = null;
     let discovered = null;
     const chosen = typeof chosenOrganizationID === 'undefined' ? null : chosenOrganizationID;
-    const discover = typeof discoveryOnly !== 'undefined' && discoveryOnly === true;
+    const discover = typeof discoveryOnly !== 'undefined' && (discoveryOnly === true || discoveryOnly === 1);
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const result = (outcome, extra = {}) => JSON.stringify({outcome, stage, httpStatus: status,
       ...(discovered === null ? {} : {organizations: discovered}), ...extra});
