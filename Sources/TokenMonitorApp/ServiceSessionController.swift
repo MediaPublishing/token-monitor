@@ -38,6 +38,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     private let backgroundWebViewFactory: (@MainActor (WKWebViewConfiguration) -> WKWebView)?
     private let claudeUsageReader: (@MainActor (WKWebView) async throws -> String)?
     private var claudeOrganizationID: String?
+    private var lastClaudeOrganizationDiscovery: Date?
     var onClaudeOrganizationsDiscovered: (@MainActor ([ClaudeOrganization]) -> Void)?
     private lazy var browserController: ServiceLoginWindowController = makeBrowserController()
     private lazy var backgroundWebView: WKWebView = makeBackgroundWebView()
@@ -148,6 +149,8 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     func setClaudeOrganizationID(_ id: String?) {
         cancelRefresh()
         claudeOrganizationID = id
+        // A new choice or a new login rediscovers the organizations on the next read.
+        lastClaudeOrganizationDiscovery = nil
     }
 
     func cancelRefresh() {
@@ -456,13 +459,13 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                    service != .chatGPT || index < 5 {
                     continue
                 }
-                if service == .claude {
-                    // Discovery must not turn a valid Automatic page reading into a failure.
-                    _ = try? await readClaudeUsage(loadToken: loadToken, discoveryOnly: true)
-                    guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
-                }
                 await checkReset(snapshot)
                 guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
+                if service == .claude {
+                    // Runs after the reset check so it cannot use up the redemption window.
+                    await discoverClaudeOrganizations(loadToken: loadToken)
+                    guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
+                }
                 writeDebugRecord(from: extract, outcome: .success, message: nil)
                 finishRefresh(with: .success(snapshot))
                 return
@@ -530,6 +533,25 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
         // A successful discovery remains useful even if the subsequent usage read failed.
         if let organizations = response.organizations { onClaudeOrganizationsDiscovered?(organizations) }
         return response
+    }
+
+    /// Lists the account's organizations for Settings while the page reading stays valid.
+    /// At most once an hour, and bounded, so a slow or hung request cannot turn a valid
+    /// Automatic page reading into a failure or add a request to every refresh.
+    private func discoverClaudeOrganizations(loadToken: UUID) async {
+        if let last = lastClaudeOrganizationDiscovery, Date().timeIntervalSince(last) < 3600 { return }
+        lastClaudeOrganizationDiscovery = Date()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish = OneShotResume(continuation)
+            Task { @MainActor [weak self] in
+                _ = try? await self?.readClaudeUsage(loadToken: loadToken, discoveryOnly: true)
+                finish.resume()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                finish.resume()
+            }
+        }
     }
 
     private func finishClaudeUsage(from extract: ServicePageExtract, loadToken: UUID) async {
@@ -1115,5 +1137,20 @@ func extractionScript(for service: ServiceKind, navigate: Bool = false, retry: B
           });
         })();
         """
+    }
+}
+
+/// Resumes a continuation once, whichever of several main-actor tasks finishes first.
+@MainActor
+private final class OneShotResume {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume() {
+        continuation?.resume()
+        continuation = nil
     }
 }

@@ -195,8 +195,11 @@ struct SettingsView: View {
                             .help(visible ? model.menuBarPositionDescription(for: status.accountID) + ". Click to show or hide; the account stays connected." : "Show the account in the overview first.")
                         Menu {
                             Button("Connect / Reconnect") { model.openLogin(accountID: status.accountID) }
-                            if service == .claude, let organizations = account?.claudeOrganizations,
-                               organizations.count >= 2 {
+                            // A saved choice keeps the menu, so Automatic stays reachable
+                            // when the organization list later shrinks.
+                            if service == .claude, let current = account,
+                               (current.claudeOrganizations?.count ?? 0) >= 2 || current.claudeOrganizationID != nil {
+                                let organizations = current.claudeOrganizations ?? []
                                 Menu("Organization") {
                                     Toggle("Automatic (active in Claude)", isOn: Binding(
                                         get: { account?.claudeOrganizationID == nil },

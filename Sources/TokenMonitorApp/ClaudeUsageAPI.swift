@@ -61,6 +61,8 @@ enum ClaudeUsageAPI {
       discovered = candidates.slice(0, 20).map(org => ({id: org.uuid,
         name: typeof org.name === 'string' ? Array.from(org.name.trim()).slice(0, 80).join('') || 'Organization' : 'Organization'}));
       if (discover) return result('available');
+      // An Automatic read of a single organization has nothing to choose; keep its ID out of the reply.
+      if (chosen === null && candidates.length <= 1) discovered = null;
       let selected;
       if (chosen !== null) {
         if (typeof chosen !== 'string' || chosen.length !== 36 || !uuid.test(chosen)) throw 'organizationNotFound';
