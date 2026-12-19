@@ -1,8 +1,8 @@
 # Token Monitor
 
-**Token Monitor** is a native macOS menu bar companion for Claude, ChatGPT/Codex, Gemini, Grok Bot and optional OpenCode Go usage: provider-specific limits, isolated sessions, and background refresh in one lightweight desktop app.
+**Token Monitor** is a native macOS menu bar companion for Claude, ChatGPT/Codex, Gemini, Grok Bot and optional OpenCode Go and Antigravity usage: provider-specific limits, isolated sessions, and background refresh in one lightweight desktop app.
 
-**Token Monitor** ist ein nativer macOS-Menüleisten-Begleiter für Claude, ChatGPT/Codex Gemini, Grok Bot und optional OpenCode Go: provider-spezifische Limits, getrennte Sessions und Hintergrund-Refresh in einer schlanken Desktop-App.
+**Token Monitor** ist ein nativer macOS-Menüleisten-Begleiter für Claude, ChatGPT/Codex Gemini, Grok Bot und optional OpenCode Go und Antigravity: provider-spezifische Limits, getrennte Sessions und Hintergrund-Refresh in einer schlanken Desktop-App.
 
 <p>
   <a href="https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.59/TokenMonitor-macOS.dmg">
@@ -152,6 +152,12 @@ Version 1.0.36 reuses the connected workspace instead of checking the public Go 
 
 Version 1.0.38 reads Claude's updated **This week** and **Fable this week** usage labels while keeping their percentages and reset times associated with the correct limit. Version 1.0.39 also supports ChatGPT's unified Usage dashboard, including **% left**, relative reset times, and an inline credit balance.
 
+#### Optional Antigravity
+
+Antigravity monitoring reads the quota of the [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) (`agy`, version 1.5.22 or later) on this Mac. Install `agy` and sign in once in Terminal. Then click **Antigravity** in **Settings > Providers**, or choose **… > Connect / Reconnect**. Token Monitor runs `agy usage --json` and shows every limit it reports, for example **Gemini weekly**, **Gemini 5 hour** and, on plans that include them, the **Claude and GPT** limits. The Antigravity section and its menu bar indicator appear only after a successful read. Background reads happen at most every 15 minutes, because each `agy` run writes its own log file. **Disconnect** stops the reads and leaves the `agy` sign-in unchanged.
+
+Token Monitor looks for `agy` in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/bin`. It starts only `agy usage --json`, with a minimal environment that passes no API keys. `agy usage` is not available when `agy` signs in with a Gemini API key. The Mac App Store build does not include this provider, because its sandbox would also confine `agy`.
+
 #### Multiple accounts
 
 **Version 1.0.47 (56):** Click each account's small menu-bar icon in Settings to show or hide it without disconnecting, including the last account of a provider. To show only two Claude accounts, hide ChatGPT, show both Claude accounts, choose **By account** and **Both**. Each Claude column contains Session and Total, never a separate Fable bar. Hidden accounts stay connected in the dashboard. If all accounts are hidden, the app remains accessible through its chart icon. **By provider** groups accounts of the same provider together; it is not the side-by-side account view.
@@ -207,7 +213,7 @@ Create only the local DMG installer:
 
 From **1.0.49**, enable **Settings > Debugging > Enable debug mode** before reproducing a CPU spike. The app records CPU, resident memory, thread count, main-thread response delay and activity timings. Three consecutive samples at 80% app CPU or more trigger a three-second native stack profile, at most once per ten minutes. **Save Performance Report** reveals a local `performance-report.txt` for review and private sharing. Manual export preserves the previous high-CPU profile, including across restart. Disabling debug mode stops recording; nothing is uploaded automatically. The own app process is sampled, not individual WebKit XPC processes. The bounded recorder uses temporary reader aliases and does not collect page/chat contents, URLs, account names or credentials. See [Privacy](docs/privacy.md) for limits and data handling.
 
-Token Monitor stores only the latest successful usage snapshots locally at `~/Library/Application Support/TokenMonitor/snapshots.json`. Each provider uses its own persistent WebKit session, so Claude and ChatGPT login state stay isolated from each other and from your normal browser cookies.
+Token Monitor stores only the latest successful usage snapshots locally at `~/Library/Application Support/TokenMonitor/snapshots.json`. Each provider uses its own persistent WebKit session, so Claude and ChatGPT login state stay isolated from each other and from your normal browser cookies. Antigravity has no WebKit session: the app runs the local `agy usage --json` and does not read the CLI's credentials.
 
 Debug mode is off by default. **Do not share raw reports from 1.0.53 or older:** their page previews may include private chat titles or sidebar text despite token redaction. From **1.0.54**, only fixed technical recognition facts are retained, exports use numbered account aliases, old records are filtered during export, and `Save Debug Report` saves locally without opening an email or public issue. Existing raw files are not silently removed. See [Privacy](docs/privacy.md) for the version-specific limits. For usage-page layout errors use the Debug Report, not only the CPU-focused Performance Report.
 
@@ -296,6 +302,12 @@ Version 1.0.36 verwendet den verbundenen Workspace statt der öffentlichen Go-We
 
 Version 1.0.38 liest Claudes neue Nutzungslabels **This week** und **Fable this week** und ordnet Prozentwerte und Reset-Zeiten wieder dem richtigen Limit zu. Version 1.0.39 unterstützt zusätzlich ChatGPTs vereinheitlichtes Usage-Dashboard mit **% left**, relativen Reset-Zeiten und dem Guthaben direkt in der Überschrift.
 
+#### Optionales Antigravity
+
+Die Antigravity-Anzeige liest das Kontingent der [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) (`agy`, ab Version 1.5.22) auf diesem Mac. Installiere `agy` und melde dich einmal im Terminal an. Klicke dann unter **Settings > Providers** auf **Antigravity** oder wähle **… > Connect / Reconnect**. Token Monitor führt `agy usage --json` aus und zeigt jedes gemeldete Limit, zum Beispiel **Gemini weekly**, **Gemini 5 hour** und in Tarifen, die sie enthalten, die **Claude and GPT**-Limits. Der Antigravity-Bereich und sein Menüleisten-Balken erscheinen erst nach einem erfolgreichen Abruf. Im Hintergrund liest die App höchstens alle 15 Minuten, weil jeder `agy`-Aufruf eine eigene Logdatei schreibt. **Disconnect** beendet die Abrufe, die Anmeldung von `agy` bleibt unverändert.
+
+Token Monitor sucht `agy` in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` und `~/bin`. Es startet nur `agy usage --json`, mit einer minimalen Umgebung ohne API-Schlüssel. `agy usage` funktioniert nicht, wenn `agy` mit einem Gemini-API-Schlüssel angemeldet ist. Die Mac-App-Store-Version enthält diesen Provider nicht, weil ihre Sandbox auch `agy` einschränken würde.
+
 #### Mehrere Accounts
 
 Unter **Settings > Providers** kannst du mit **+** für Claude, ChatGPT oder OpenCode Go weitere Accounts hinzufügen und über **More > Rename** benennen. Jeder zusätzliche Account bekommt eine eigene dauerhafte Anmeldung und erscheint separat im Dashboard. Der bisherige Account samt Login bleibt bestehen. Mit **Show in menu bar** bestimmst du, welcher Account eines Providers die Balken in der Menüleiste liefert. Das Trennen oder Entfernen eines zusätzlichen Accounts löscht nur dessen Login-Daten.
@@ -347,7 +359,7 @@ Nur den lokalen DMG-Installer erstellen:
 
 Ab **1.0.49** vor dem nächsten CPU-Ausschlag **Settings > Debugging > Enable debug mode** aktivieren. Die App erfasst CPU, belegten Arbeitsspeicher, Threads, Hauptthread-Antwortzeit und Laufzeiten der Arbeitsschritte. Drei Messpunkte ab 80 % App-CPU lösen ein dreisekündiges Stackprofil aus, höchstens einmal pro zehn Minuten. **Save Performance Report** zeigt die lokale Datei `performance-report.txt` im Finder. Bitte prüfen und privat weitergeben. Das letzte Hochlastprofil bleibt beim manuellen Export und nach einem App-Neustart erhalten. Debug aus stoppt die Messung, es gibt keinen automatischen Upload. Profiliert wird der eigene App-Prozess, keine einzelnen WebKit-Prozesse. Der begrenzte Recorder verwendet laufzeitlokale Reader-Nummern und erfasst keine Seiten-/Chat-Inhalte, URLs, Kontonamen oder Zugangsdaten. Details: [Datenschutz](docs/privacy.md).
 
-Token Monitor speichert nur die letzten erfolgreichen Usage-Snapshots lokal unter `~/Library/Application Support/TokenMonitor/snapshots.json`. Jeder Provider nutzt eine eigene persistente WebKit-Session, damit Claude- und ChatGPT-Login getrennt bleiben und keine normalen Browser-Cookies verwendet werden.
+Token Monitor speichert nur die letzten erfolgreichen Usage-Snapshots lokal unter `~/Library/Application Support/TokenMonitor/snapshots.json`. Jeder Provider nutzt eine eigene persistente WebKit-Session, damit Claude- und ChatGPT-Login getrennt bleiben und keine normalen Browser-Cookies verwendet werden. Antigravity hat keine WebKit-Session: Die App führt das lokale `agy usage --json` aus und liest keine Zugangsdaten der CLI.
 
 Der Debug-Modus ist standardmäßig aus. Wenn er in den Einstellungen aktiviert wird, speichert Token Monitor redigierte Refresh-Diagnosen lokal unter `~/Library/Application Support/TokenMonitor/Debug/`. Reports werden nur als GitHub-Issue- oder E-Mail-Entwurf geöffnet, damit du sie vor dem Absenden prüfen kannst. GitHub Issues sind öffentlich.
 
