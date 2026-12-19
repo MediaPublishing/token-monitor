@@ -2,6 +2,31 @@ import Foundation
 import Testing
 
 struct AppSourceBehaviorTests {
+    @Test func claudeOrganizationReadsStayAccountScopedAndDiagnosticsExcludeChoices() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let controller = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/ServiceSessionController.swift"), encoding: .utf8)
+        let coordinator = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/SessionCoordinator.swift"), encoding: .utf8)
+        let model = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/AppModel.swift"), encoding: .utf8)
+        let settings = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/SettingsView.swift"), encoding: .utf8)
+        let diagnostics = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/RefreshDiagnosticsPrivacy.swift"), encoding: .utf8)
+        #expect(coordinator.contains("claudeOrganizationID: account.claudeOrganizationID"))
+        #expect(coordinator.contains("self?.onClaudeOrganizationsDiscovered?(accountID, organizations)"))
+        #expect(model.contains("self.accounts[index].claudeOrganizations != organizations"))
+        #expect(model.contains("sessionCoordinator.setClaudeOrganizationID(organizationID, for: accountID)"))
+        #expect(model.contains("refresh(accountID, trigger: .manual, force: true)"))
+        #expect(settings.contains("organizations.count >= 2"))
+        #expect(settings.contains("Menu(\"Organization\")"))
+        #expect(settings.contains("Automatic (active in Claude)"))
+        let selectedRead = try #require(controller.range(of: "if service == .claude, claudeOrganizationID != nil"))
+        let resetLoading = try #require(controller.range(of: "if service.supportsResetGrants, snapshot.bankedResets == nil,"))
+        #expect(selectedRead.lowerBound < resetLoading.lowerBound)
+        #expect(controller.contains("readClaudeUsage(loadToken: loadToken, discoveryOnly: true)"))
+        #expect(controller.contains("if claudeOrganizationID == nil {\n                snapshot.bankedResets = BankedResetParser.parse"))
+        for unsafe in ["claudeOrganizationID", "claudeOrganizations", "ClaudeOrganization", "claudeUsage?.organizations", "claudeUsage?.windows"] {
+            #expect(!diagnostics.contains(unsafe))
+        }
+    }
+
     @Test func debugExportsUseOneAllowlistedRendererWithoutAccountNamesOrProviderErrors() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let model = try String(contentsOf: root.appendingPathComponent("Sources/TokenMonitorApp/AppModel.swift"), encoding: .utf8)

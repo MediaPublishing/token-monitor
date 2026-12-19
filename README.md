@@ -33,7 +33,11 @@ Wähle **Settings > Status menu > Bar layout**: **Compact** behält das gestapel
 
 Keep Claude session, all-model and Fable limits separate, with remaining capacity and reset timing.
 
+**One sign-in, several organizations:** If your Claude sign-in belongs to several organizations, choose one under **Settings > Providers > … > Organization**. Token Monitor then reads that organization's usage through claude.ai's usage endpoint. **Automatic (active in Claude)** keeps following the usage page. Organization names and ids are stored locally in `accounts.json`.
+
 Session, All models und Fable bleiben getrennt, mit verbleibender Kapazität und Reset-Zeiten.
+
+**Eine Anmeldung, mehrere Organisationen:** Gehört deine Claude-Anmeldung zu mehreren Organisationen, wähle eine unter **Settings > Providers > … > Organization**. Token Monitor liest deren Nutzung dann über den Nutzungsendpunkt von claude.ai. **Automatic (active in Claude)** folgt weiterhin der Nutzungsseite. Organisationsnamen und -IDs werden lokal in `accounts.json` gespeichert.
 
 ### ChatGPT + Codex Usage
 ![Token Monitor ChatGPT usage screenshot](assets/screenshots/app/chatgpt.png)
@@ -205,6 +209,8 @@ Create only the local DMG installer:
 
 ### Privacy
 
+Claude organization names and ids are stored locally in `accounts.json`.
+
 From **1.0.49**, enable **Settings > Debugging > Enable debug mode** before reproducing a CPU spike. The app records CPU, resident memory, thread count, main-thread response delay and activity timings. Three consecutive samples at 80% app CPU or more trigger a three-second native stack profile, at most once per ten minutes. **Save Performance Report** reveals a local `performance-report.txt` for review and private sharing. Manual export preserves the previous high-CPU profile, including across restart. Disabling debug mode stops recording; nothing is uploaded automatically. The own app process is sampled, not individual WebKit XPC processes. The bounded recorder uses temporary reader aliases and does not collect page/chat contents, URLs, account names or credentials. See [Privacy](docs/privacy.md) for limits and data handling.
 
 Token Monitor stores only the latest successful usage snapshots locally at `~/Library/Application Support/TokenMonitor/snapshots.json`. Each provider uses its own persistent WebKit session, so Claude and ChatGPT login state stay isolated from each other and from your normal browser cookies.
@@ -344,6 +350,8 @@ Nur den lokalen DMG-Installer erstellen:
 ```
 
 ### Datenschutz
+
+Claude-Organisationsnamen und -IDs werden lokal in `accounts.json` gespeichert.
 
 Ab **1.0.49** vor dem nächsten CPU-Ausschlag **Settings > Debugging > Enable debug mode** aktivieren. Die App erfasst CPU, belegten Arbeitsspeicher, Threads, Hauptthread-Antwortzeit und Laufzeiten der Arbeitsschritte. Drei Messpunkte ab 80 % App-CPU lösen ein dreisekündiges Stackprofil aus, höchstens einmal pro zehn Minuten. **Save Performance Report** zeigt die lokale Datei `performance-report.txt` im Finder. Bitte prüfen und privat weitergeben. Das letzte Hochlastprofil bleibt beim manuellen Export und nach einem App-Neustart erhalten. Debug aus stoppt die Messung, es gibt keinen automatischen Upload. Profiliert wird der eigene App-Prozess, keine einzelnen WebKit-Prozesse. Der begrenzte Recorder verwendet laufzeitlokale Reader-Nummern und erfasst keine Seiten-/Chat-Inhalte, URLs, Kontonamen oder Zugangsdaten. Details: [Datenschutz](docs/privacy.md).
 

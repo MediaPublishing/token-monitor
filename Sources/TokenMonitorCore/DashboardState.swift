@@ -48,7 +48,7 @@ public struct DashboardState: Equatable, Sendable {
 
 public enum ServiceRefreshEvent: Equatable, Sendable {
     case refreshStarted(trigger: RefreshTrigger)
-    case refreshSucceeded(ServiceSnapshot)
+    case refreshSucceeded(ServiceSnapshot, preserveBankedResets: Bool = true)
     case refreshFailed(message: String)
     case authRequired(message: String)
     case disconnected(message: String)
@@ -79,10 +79,10 @@ public enum DashboardReducer {
         case let .refreshStarted(trigger):
             state.services[index].refreshState = .refreshing(trigger: trigger)
 
-        case let .refreshSucceeded(snapshot):
+        case let .refreshSucceeded(snapshot, preserveBankedResets):
             state.services[index].monitoring.record(snapshot)
             var updated = snapshot
-            if snapshot.service.supportsResetGrants, updated.bankedResets == nil {
+            if preserveBankedResets, snapshot.service.supportsResetGrants, updated.bankedResets == nil {
                 updated.bankedResets = state.services[index].snapshot?.bankedResets
             }
             state.services[index].snapshot = updated
