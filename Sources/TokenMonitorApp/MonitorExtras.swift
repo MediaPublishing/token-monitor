@@ -140,7 +140,7 @@ struct StatusLink: View {
 struct WhatsNewButton: View {
     @State private var expanded = false
     @AppStorage("readWhatsNew") private var seen = ""
-    static let version = "1.0.57"
+    static let version = "1.0.58"
     var body: some View {
         Button("What’s new?") { expanded = true }
             .controlSize(.small)
@@ -149,7 +149,7 @@ struct WhatsNewButton: View {
                     Text("What’s new in \(Self.version)").font(.headline)
                     Label("Connect Gemini or Grok Bot. Switch Show off to hide an account without signing out.", systemImage: "eye")
                     Label("Choose Providers → … → Alert at remaining for each account. Forecasts appear when usage may outpace a reset.", systemImage: "bell")
-                    Label("Reconnect after sign-out or check service status when a refresh fails. Repeated failures slow background retries.", systemImage: "arrow.clockwise")
+                    Label("If ChatGPT usage stalls, the app retries once without signing you out. Stale readings stay grey until a new value arrives.", systemImage: "arrow.clockwise")
                     Label("Free resets: optional automatic use in the last five minutes before a verified expiry. Off by default.", systemImage: "clock")
                     HStack {
                         Spacer()

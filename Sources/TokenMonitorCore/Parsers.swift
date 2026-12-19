@@ -255,17 +255,17 @@ public struct ChatGPTUsageParser: UsageParsing {
             }
         }
 
-        let lines = chatGPTCandidateLines(from: extract)
+        // Never stitch a heading and a percentage from independent DOM segments.
+        let lines = normalizedLines(from: extract.bodyText)
         for spec in specs where metricsByKey[spec.key] == nil {
             guard let titleIndex = lines.firstIndex(where: spec.match) else {
                 continue
             }
 
             let title = lines[titleIndex]
-            guard let valueText = try? extractChatGPTValue(after: titleIndex, lines: lines, kind: spec.kind) else {
+            guard let (valueText, subtitle) = chatGPTReading(after: titleIndex, lines: lines, kind: spec.kind) else {
                 continue
             }
-            let subtitle = extractChatGPTSubtitle(after: titleIndex, lines: lines, valueText: valueText, kind: spec.kind)
 
             metricsByKey[spec.key] = UsageMetric(
                 key: spec.key,
@@ -280,10 +280,6 @@ public struct ChatGPTUsageParser: UsageParsing {
         let metrics = specs.compactMap { metricsByKey[$0.key] }
         let progressMetricCount = metrics.filter { $0.style == .progress }.count
         guard progressMetricCount >= 1 else {
-            throw UsageParseError.unsupportedLayout("ChatGPT usage layout could not be parsed")
-        }
-
-        guard !metrics.isEmpty else {
             throw UsageParseError.unsupportedLayout("ChatGPT usage layout could not be parsed")
         }
 
@@ -439,7 +435,7 @@ private func parseChatGPTMetricCard(from lines: [String], specs: [ChatGPTMetricS
     guard let spec = specs.first(where: { $0.match(title) }) else {
         return nil
     }
-    guard let valueText = try? extractChatGPTValue(after: titleIndex, lines: lines, kind: spec.kind) else {
+    guard let (valueText, subtitle) = chatGPTReading(after: titleIndex, lines: lines, kind: spec.kind) else {
         return nil
     }
 
@@ -447,7 +443,7 @@ private func parseChatGPTMetricCard(from lines: [String], specs: [ChatGPTMetricS
         key: spec.key,
         title: spec.kind == .stat && title.first?.isNumber == true ? "Credits remaining" : title,
         valueText: valueText,
-        subtitle: extractChatGPTSubtitle(after: titleIndex, lines: lines, valueText: valueText, kind: spec.kind),
+        subtitle: subtitle,
         progress: spec.kind == .progress ? percentage(from: valueText) : nil,
         style: spec.kind
     )
@@ -475,32 +471,22 @@ private func isUsageLimitTitle(_ line: String, duration: ChatGPTDuration, requir
         return false
     }
 
-    let normalized = line
-        .lowercased()
-        .replacingOccurrences(of: "-", with: " ")
-        .replacingOccurrences(of: "  ", with: " ")
-
-    guard normalized.contains("limit") else {
-        return false
+    // Match the complete label, not incidental references to a weekly
+    // limit in other cards (e.g. code review) or reset instructions.
+    var words = line.lowercased().split(whereSeparator: \.isWhitespace)[...]
+    if requiresModelName {
+        guard let model = words.first,
+              model.hasPrefix("gpt-") || model == "codex" || model == "spark" else { return false }
+        words = words.dropFirst()
     }
-
-    let hasDuration: Bool
+    let label = words.joined(separator: " ").replacingOccurrences(of: "-", with: " ")
     switch duration {
     case .fiveHour:
-        hasDuration = normalized.contains("5 hour") || normalized.contains("5 stunden")
+        return ["5 hour limit", "5 hour usage limit", "5 stunden limit", "5 stunden nutzungslimit"].contains(label)
     case .weekly:
-        hasDuration = normalized.contains("weekly")
-            || normalized.contains("wöchentlich")
-            || normalized.contains("woechentlich")
+        return ["weekly limit", "weekly usage limit", "wöchentliches limit", "wöchentliches nutzungslimit"]
+            .contains(label.replacingOccurrences(of: "woechentlich", with: "wöchentlich"))
     }
-
-    guard hasDuration else {
-        return false
-    }
-
-    let hasModelName = normalized.contains("gpt") || normalized.contains("codex") || normalized.contains("spark")
-
-    return requiresModelName ? hasModelName : !hasModelName
 }
 
 private func isChatGPTCreditTitle(_ line: String) -> Bool {
@@ -526,71 +512,29 @@ private func chatGPTCardEnd(after index: Int, lines: [String]) -> Int {
     return end
 }
 
-private func extractChatGPTValue(after index: Int, lines: [String], kind: UsageMetricStyle) throws -> String {
-    if kind == .stat, isChatGPTCreditTitle(lines[index]),
-       let range = lines[index].range(of: #"^[0-9][0-9.,]*(?=\s+credits remaining$)"#, options: [.regularExpression, .caseInsensitive]) {
-        return String(lines[index][range])
-    }
-    let upperBound = chatGPTCardEnd(after: index, lines: lines)
-    guard index + 1 <= upperBound else {
-        throw UsageParseError.unsupportedLayout("ChatGPT usage layout could not be parsed")
-    }
-
-    for candidateIndex in (index + 1)...upperBound {
-        let candidate = lines[candidateIndex]
-
-        switch kind {
-        case .progress:
-            if let progressValue = normalizedProgressValue(candidate) {
-                return progressValue
-            }
-
-            if candidateIndex < upperBound {
-                let combined = "\(candidate) \(lines[candidateIndex + 1])"
-                if let progressValue = normalizedProgressValue(combined) {
-                    return progressValue
-                }
-            }
-
-        case .stat:
-            if let statValue = normalizedStatValue(candidate) {
-                return statValue
-            }
+private func chatGPTReading(after index: Int, lines: [String], kind: UsageMetricStyle) -> (String, String?)? {
+    let end = chatGPTCardEnd(after: index, lines: lines)
+    if kind == .stat {
+        if let range = lines[index].range(of: #"^[0-9][0-9.,]*(?=\s+credits remaining$)"#, options: [.regularExpression, .caseInsensitive]) {
+            return (String(lines[index][range]), index < end ? lines[index + 1] : nil)
         }
+        guard index < end, let value = normalizedStatValue(lines[index + 1]) else { return nil }
+        return (value, index + 1 < end ? lines[index + 2] : nil)
     }
 
-    throw UsageParseError.unsupportedLayout("ChatGPT usage layout could not be parsed")
-}
-
-private func extractChatGPTSubtitle(after index: Int, lines: [String], valueText: String, kind: UsageMetricStyle) -> String? {
-    let upperBound = chatGPTCardEnd(after: index, lines: lines)
-    guard index + 1 <= upperBound else {
-        return nil
+    // Only an adjacent reset may precede the value. Do not scan past a
+    // loading placeholder or a different card to find a percentage.
+    guard index < end else { return nil }
+    let reset = isResetLine(lines[index + 1]) ? lines[index + 1] : nil
+    let start = index + (reset == nil ? 1 : 2)
+    guard start <= end else { return nil }
+    for last in start...min(end, start + 2) {
+        let candidate = lines[start...last].joined(separator: " ")
+        guard candidate.range(of: #"^\d+(?:[.,]\d+)?\s*%\s*\p{L}+$"#, options: .regularExpression) != nil,
+              let progress = normalizedProgressValue(candidate) else { continue }
+        let following = last < end && isResetLine(lines[last + 1]) ? lines[last + 1] : nil
+        return (progress, reset ?? following)
     }
-
-    for candidateIndex in (index + 1)...upperBound {
-        let candidate = lines[candidateIndex]
-
-        if candidate == valueText {
-            continue
-        }
-
-        switch kind {
-        case .progress:
-            if isResetLine(candidate) {
-                return candidate
-            }
-            if candidate.localizedCaseInsensitiveContains("reset"), candidateIndex < upperBound {
-                return "\(candidate) \(lines[candidateIndex + 1])"
-            }
-
-        case .stat:
-            if normalizedStatValue(candidate) == nil {
-                return candidate
-            }
-        }
-    }
-
     return nil
 }
 
@@ -608,22 +552,6 @@ private func normalizedLines(from bodyText: String) -> [String] {
         .split(separator: "\n")
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }
-}
-
-private func chatGPTCandidateLines(from extract: ServicePageExtract) -> [String] {
-    let bodyLines = normalizedLines(from: extract.bodyText)
-    var result = bodyLines
-    var seen = Set(bodyLines)
-
-    for segment in extract.segments {
-        for line in normalizedLines(from: segment) {
-            if seen.insert(line).inserted {
-                result.append(line)
-            }
-        }
-    }
-
-    return result
 }
 
 private func openCodeCandidateLines(from extract: ServicePageExtract, splittingAt labels: [String]) -> [String] {

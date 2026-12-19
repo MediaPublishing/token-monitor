@@ -336,6 +336,31 @@ struct ChatGPTUsageParserTests {
         #expect(snapshot.metric(for: "credits-remaining")?.title == title)
     }
 
+    @Test(arguments: ["7 left", "Loading\nCode review\n93% remaining", "Code review 93% remaining",
+                      "Resets in 6d\nLoading\n93% left", "7% left over", "Loading\n93% left"])
+    func rejectsUnrelatedProgress(_ suffix: String) {
+        let page = ServicePageExtract(service: .chatGPT, pageTitle: "Usage", url: ServiceKind.chatGPT.usageURL.absoluteString,
+            bodyText: "Weekly limit\n\(suffix)", segments: ["Weekly limit", "93% remaining"])
+        #expect(throws: UsageParseError.self) { try ChatGPTUsageParser().parse(extract: page, now: .now) }
+    }
+
+    @Test(arguments: ["Code review weekly limit", "Weekly limit for images", "Audio 5-hour usage limit",
+                      "Use a reset to restore your 5-hour limit, weekly limit, or both."])
+    func ignoresUnrelatedLimitHeadings(_ title: String) {
+        let body = "\(title)\n93% remaining"
+        let page = ServicePageExtract(service: .chatGPT, pageTitle: "Usage", url: ServiceKind.chatGPT.usageURL.absoluteString,
+            bodyText: body, segments: [body])
+        #expect(throws: UsageParseError.self) { try ChatGPTUsageParser().parse(extract: page, now: .now) }
+    }
+
+    @Test func splitPercentageKeepsDirectionWithoutBorrowingAdjacentReset() throws {
+        let page = ServicePageExtract(service: .chatGPT, pageTitle: "Usage", url: ServiceKind.chatGPT.usageURL.absoluteString,
+            bodyText: "Weekly limit\n37\n%\nused\nCode review\nResets tomorrow", segments: [])
+        let metric = try ChatGPTUsageParser().parse(extract: page, now: .now).metric(for: "weekly-limit")
+        #expect(metric?.valueText == "37% used")
+        #expect(metric?.subtitle == nil)
+    }
+
     @Test func doesNotBorrowCreditBalanceAcrossLocalizedCards() throws {
         let extract = ServicePageExtract(service: .chatGPT, pageTitle: "Usage", url: "https://chatgpt.com/", bodyText: "Weekly limit\n85% left\nCredits remaining\nLoading\nGuthaben verbleibend\n12,50", segments: [])
         let snapshot = try ChatGPTUsageParser().parse(extract: extract, now: .now)

@@ -71,7 +71,7 @@ private struct LayoutFixtureAccounts: AccountPersisting {
         ]
         for (name, count, screen, details, dark, maximum, expand, arrangement) in scenarios {
             UserDefaults.standard.set(count >= 3, forKey: "openCodeGoEnabled")
-            UserDefaults.standard.set(name == "capacity-hidden" ? "" : "1.0.57", forKey: "readWhatsNew")
+            UserDefaults.standard.set(name == "capacity-hidden" ? "" : "1.0.58", forKey: "readWhatsNew")
             let partlyHidden = name == "capacity-hidden" || name == "settings-visibility"
             let hidden: [ServiceKind] = name == "capacity-empty" ? ServiceKind.allCases : (partlyHidden ? [.gemini, .grok] : [])
             UserDefaults.standard.set(hidden.map { $0.dataStoreIdentifier.uuidString }, forKey: "hiddenAccountIDs")
@@ -134,7 +134,7 @@ private struct LayoutFixtureAccounts: AccountPersisting {
                 for _ in 0..<200 where model.savingPerformanceReport { try await Task.sleep(for: .milliseconds(50)) }
                 precondition(!model.savingPerformanceReport)
                 let report = try String(contentsOf: model.diagnosticsDirectoryURL.appendingPathComponent("performance-report.txt"), encoding: .utf8)
-                precondition(report.contains("Token Monitor Performance Report") && report.contains("1.0.57 (66)"))
+                precondition(report.contains("Token Monitor Performance Report") && report.contains("1.0.58 (67)"))
                 precondition(model.performanceReportStatus.contains("Saved locally"))
             }
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

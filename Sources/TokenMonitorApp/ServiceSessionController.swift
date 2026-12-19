@@ -50,6 +50,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     private var refreshTimeoutTask: Task<Void, Never>?
     private var openCodeGoWorkspaceURL: URL?
     private var didTryOpenCodeConsole = false
+    private var didRetryChatGPTUsage = false
     private let diagnosticReader = UUID()
 
     private var refreshURL: URL {
@@ -106,17 +107,34 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
         currentLoadToken = UUID()
         extractionScheduled = false
         didTryOpenCodeConsole = false
+        didRetryChatGPTUsage = false
 
         return try await withCheckedThrowingContinuation { continuation in
             pendingContinuation = continuation
             scheduleRefreshTimeout(loadToken: currentLoadToken)
-            let request = URLRequest(
-                url: refreshURL,
-                cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                timeoutInterval: 60
-            )
-            activeNavigation = backgroundWebView.load(request)
+            loadBackgroundUsage()
         }
+    }
+
+    private func loadBackgroundUsage() {
+        let request = URLRequest(url: refreshURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60)
+        activeNavigation = backgroundWebView.load(request)
+    }
+
+    private func retryChatGPTUsageIfNeeded(_ page: ServicePageExtract) -> Bool {
+        guard service == .chatGPT, !didRetryChatGPTUsage,
+              let url = URL(string: page.url), url.scheme == "https", url.host?.lowercased() == "chatgpt.com",
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              url.path == refreshURL.path || url.path.lowercased() == "/settings/usage"
+                || (url.path == "/" && url.fragment?.lowercased() == "settings/usage") else { return false }
+
+        // A stalled settings page can survive reloads. Keep the account store
+        // and the original deadline, but give this refresh one fresh document.
+        didRetryChatGPTUsage = true
+        replaceBackgroundWebView()
+        extractionScheduled = false
+        loadBackgroundUsage()
+        return true
     }
 
     func cancelRefresh() {
@@ -362,6 +380,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 latestExtract = extract
                 if extract.isEmptyUsagePayload {
                     if index == delays.count - 1 {
+                        if retryChatGPTUsageIfNeeded(extract) { return }
                         writeDebugRecord(
                             from: extract,
                             outcome: .transportFailure,
@@ -398,6 +417,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                     return
                 case .unsupportedLayout:
                     if index == delays.count - 1 {
+                        if let latestExtract, retryChatGPTUsageIfNeeded(latestExtract) { return }
                         if service == .claude, let latestExtract {
                             let response: ClaudeUsageResponse?
                             do {
@@ -956,26 +976,23 @@ func extractionScript(for service: ServiceKind, navigate: Bool = false, retry: B
             ? visibleBody.slice(resetHeading.index + resetHeading[0].length)
                 .split(/\\n(?:Auto reload|Auto-reload credits|Usage breakdown|Credits usage history|Automatisches Aufladen)\\b/i)[0].trim()
             : null;
-          const readableText = (root) => {
-            if (!root) return "";
-            const clone = root.cloneNode(true);
-            clone.querySelectorAll('script, style, noscript, template').forEach(node => node.remove());
-            return clone.innerText || clone.textContent || "";
-          };
-          const bodyText = readableText(document.body);
+          // Detached clones lose line breaks and expose hidden, outdated cards.
+          const rendered = node => node.getClientRects().length > 0;
           const cardTexts = Array.from(document.querySelectorAll('main section, main article, main div'))
-            .map(node => (node.innerText || node.textContent || '').trim())
+            .filter(rendered)
+            .map(node => node.innerText.trim())
             .filter(text => /usage limit|nutzungslimit|credits remaining|guthaben|remaining|verbleibend|resets|zurücksetz/i.test(text))
             .filter(text => text.length > 0 && text.length < 800);
           const interesting = Array.from(document.querySelectorAll('main, main *, section, article, div, span, button, h1, h2, h3'))
-            .map(node => (node.innerText || node.textContent || '').trim())
+            .filter(rendered)
+            .map(node => (node.innerText || '').trim())
             .filter(text => text.length > 0 && text.length < 320)
             .filter(text => /% remaining|% used|% verbleibend|% genutzt|usage limit|nutzungslimit|credits remaining|guthaben|codex|gpt-|weekly|wöchentlich|5-hour|5 hour|5-stunden|resets|zurücksetz/i.test(text));
           return JSON.stringify({
             service: "\(service.rawValue)",
             pageTitle: document.title || "",
             url: location.href,
-            bodyText: [bodyText].concat(cardTexts).join("\\n"),
+            bodyText: visibleBody,
             segments: Array.from(new Set(interesting.concat(cardTexts))).slice(0, 240),
             links: [],
             bankedResetText,

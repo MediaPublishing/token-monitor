@@ -35,6 +35,17 @@ import WebKit
 
 }
 
+@MainActor final class ChatGPTFixtureView: WKWebView {
+    var html = ""
+    var requests: [URL] = []
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        guard let url = request.url else { return nil }
+        requests.append(url)
+        return loadHTMLString("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">" + html,
+                              baseURL: URL(string: "https://chatgpt.com/settings/usage"))
+    }
+}
+
 @MainActor final class GrokFixtureView: WKWebView {
     var requests: [URL] = []
     var repeatRedirect = true
@@ -231,8 +242,43 @@ import WebKit
         }
     }
 
+    func checkChatGPTRecovery() async throws {
+        let store = WKWebsiteDataStore.nonPersistent()
+        let weekly = "<dialog open><h2>Weekly limit</h2><p>Resets in 6d 7h</p><p>37% left</p></dialog>"
+        let partial = "<dialog open><section><h2>Weekly limit</h2><p>Loading</p></section>"
+            + "<section><h2>Code review weekly limit</h2><p>93% remaining</p></section><p>62,500 credits remaining</p></dialog>"
+        var views: [ChatGPTFixtureView] = []
+        let controller = ServiceSessionController(service: .chatGPT, diagnosticsStore: DiagnosticsStore(baseDirectory: output),
+            dataStore: store, isolatedAccount: true, backgroundWebViewFactory: { configuration in
+                let view = ChatGPTFixtureView(frame: NSRect(x: 0, y: 0, width: 900, height: 900), configuration: configuration)
+                view.html = views.count == 1 ? weekly : partial
+                views.append(view)
+                return view
+            })
+        let first = try? await controller.refresh()
+        check(first?.statusMenuTotalScore == 0.37 && first?.statusMenuSessionScore == nil
+              && first?.metrics.first?.subtitle == "Resets in 6d 7h", "ChatGPT recovers a weekly-only dialog after a stuck page")
+        check(views.count == 2 && views.allSatisfy { $0.requests.count == 1 && $0.configuration.websiteDataStore === store },
+              "ChatGPT retries once with a fresh view and the identical account store")
+        views.last?.html = "<main hidden><div>Weekly limit<br>100% left</div></main>" + weekly
+        let next = try? await controller.refresh()
+        check(next?.statusMenuTotalScore == 0.37 && views.count == 2, "manual ChatGPT refresh ignores hidden old limits without retrying")
+        let beforeLogin = views.count
+        views.last?.html = "<h1>Log in</h1>"
+        do { _ = try await controller.refresh(); check(false, "ChatGPT needs login") }
+        catch UsageParseError.authRequired { check(views.count == beforeLogin, "ChatGPT never retries a sign-in screen") }
+        let beforeFailure = views.count
+        views.last?.html = partial
+        do { _ = try await controller.refresh(); check(false, "ChatGPT rejects missing usage") }
+        catch UsageParseError.unsupportedLayout {
+            check(views.count == beforeFailure + 1 && views.last?.requests.count == 1, "a second unreadable ChatGPT page fails without looping")
+        }
+    }
+
     func run() async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try await checkChatGPTRecovery()
+        if CommandLine.arguments.contains("--chatgpt-only") { return }
         try await checkGrokConnection()
         try await checkResetPages()
         if CommandLine.arguments.contains("--dashboards-only") { return }

@@ -25,7 +25,7 @@ struct PopoverHeaderView: View {
                 .padding(.horizontal, 8)
             } else if seen != WhatsNewButton.version && model.popoverScreen == .dashboard {
                 HStack {
-                    Text("New: account alerts and usage forecasts").font(.caption)
+                    Text("New: ChatGPT refresh recovery").font(.caption)
                     Spacer()
                     WhatsNewButton()
                     Button { seen = WhatsNewButton.version } label: {
