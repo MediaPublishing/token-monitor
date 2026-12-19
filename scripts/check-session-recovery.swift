@@ -10,6 +10,8 @@ import WebKit
     var extractedWhileLoading = false
     var apiPayload: String?
     var apiReadCount = 0
+    var apiArguments: [[String: Any]] = []
+    var apiReadStartedAt: ContinuousClock.Instant?
     var holdAPI = false
     var apiCompletions: [CheckedContinuation<String, Error>] = []
     var completions: [@MainActor @Sendable (Any?, Error?) -> Void] = []
@@ -227,7 +229,163 @@ import WebKit
             try await load(service, html)
             await ResetAutomation(defaults: defaults).check(snapshot, id: id, webView: view)
             check(try await view.evaluateJavaScript("document.querySelector('dialog').open") as? Bool == false, "no second click after restart")
+            let forgottenID = UUID()
+            await automation.check(snapshot, id: forgottenID, webView: view)
+            check(automation.messages[forgottenID] != nil, "reset attempt has a message before organization switch")
+            automation.forget(forgottenID)
+            check(automation.messages[forgottenID] == nil && !automation.needsVerification(forgottenID),
+                  "organization switch clears reset message and verification")
+            let noOffer = ServiceSnapshot(service: service, capturedAt: .now, pageTitle: "Usage", url: "", metrics: [])
+            await automation.check(noOffer, id: forgottenID, webView: view)
+            check(automation.messages[forgottenID] == nil, "organization switch forgets the pending reset")
+            check(defaults.double(forKey: "lastFreeResetAttempt." + forgottenID.uuidString) > 0,
+                  "forgetting an organization preserves the reset attempt guard")
             automation.setEnabled(false)
+        }
+    }
+
+    func checkClaudeOrganizationReads() async throws {
+        let diagnostics = DiagnosticsStore(baseDirectory: output, isEnabled: true)
+        let firstID = "aaaaaaaa-0000-0000-0000-000000000001"
+        let secondID = "aaaaaaaa-0000-0000-0000-000000000002"
+        let usage = #"{"outcome":"available","stage":"usage","httpStatus":200,"windows":[{"scope":"session","used":12},{"scope":"weekly","used":77}]}"#
+        let discovery = """
+        {"outcome":"available","stage":"organizations","httpStatus":200,"organizations":[
+          {"id":"\(secondID)","name":"Synthetic team"},{"id":"\(firstID)","name":"Synthetic personal"}]}
+        """
+        func controller(_ payload: String, holdAPI: Bool = false,
+                        discoveryTimeout: Duration = .seconds(10)) -> (ServiceSessionController, Fixtures) {
+            let fixtures = Fixtures()
+            let controller = ServiceSessionController(service: .claude, diagnosticsStore: diagnostics,
+                dataStore: .nonPersistent(), isolatedAccount: true, accountID: UUID(),
+                refreshTimeout: .seconds(8), claudeOrganizationDiscoveryTimeout: discoveryTimeout,
+                backgroundWebViewFactory: { configuration in
+                    let view = FixtureWebView(configuration: configuration,
+                        url: URL(string: "/usage?organization-fixture=1", relativeTo: self.root)!)
+                    view.apiPayload = payload
+                    view.holdAPI = holdAPI
+                    fixtures.views.append(view)
+                    return view
+                }, claudeUsageReader: { view, arguments in
+                    let fixture = view as! FixtureWebView
+                    fixture.apiReadCount += 1
+                    fixture.apiArguments.append(arguments)
+                    fixture.apiReadStartedAt = .now
+                    if fixture.holdAPI {
+                        return try await withCheckedThrowingContinuation { fixture.apiCompletions.append($0) }
+                    }
+                    return fixture.apiPayload!
+                })
+            return (controller, fixtures)
+        }
+        func checkPageSnapshot(_ snapshot: ServiceSnapshot, _ label: String) {
+            check(snapshot.metrics.count == 3 && snapshot.metric(for: "current-session")?.progress == 1
+                && snapshot.metric(for: "weekly-all-models")?.progress == 1
+                && snapshot.metric(for: "weekly-sonnet")?.progress == 0.35
+                && snapshot.bankedResets != nil && snapshot.pageTitle == "Synthetic Claude usage"
+                && snapshot.url.contains("/usage?organization-fixture=1"), label)
+        }
+        func heldView(_ fixtures: Fixtures) async throws -> FixtureWebView {
+            for _ in 0..<250 {
+                if let view = fixtures.views.first, !view.apiCompletions.isEmpty { return view }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw URLError(.timedOut)
+        }
+
+        do {
+            let (chosen, fixtures) = controller(usage)
+            chosen.setClaudeOrganizationID(firstID)
+            let snapshot = try await chosen.refresh()
+            let expected = try JSONDecoder().decode(ClaudeUsageResponse.self, from: Data(usage.utf8)).snapshot(now: .now)
+            check(snapshot.metrics == expected.metrics, "chosen organization uses only API windows despite a readable page")
+            check(snapshot.metric(for: "weekly-sonnet") == nil && snapshot.bankedResets == nil,
+                  "chosen organization excludes page-only metrics and banked resets")
+            let arguments = fixtures.views[0].apiArguments
+            check(arguments.count == 1 && arguments[0]["chosenOrganizationID"] as? String == firstID
+                && arguments[0]["discoveryOnly"] as? Bool == false,
+                  "chosen organization reaches the reader with discovery disabled")
+        }
+
+        do {
+            let (missing, _) = controller(#"{"outcome":"organizationNotFound","stage":"organizations","httpStatus":200,"organizations":[]}"#)
+            missing.setClaudeOrganizationID(firstID)
+            do {
+                _ = try await missing.refresh()
+                check(false, "missing chosen organization is a refresh failure")
+            } catch {
+                check((error as? UsageParseError) == .unsupportedLayout(
+                    "Selected Claude organization is no longer available. Choose another in Settings."),
+                    "missing chosen organization is unsupported layout, not login required")
+            }
+        }
+
+        do {
+            let stale = """
+            {"outcome":"available","stage":"usage","httpStatus":200,"windows":[{"scope":"session","used":99}],
+             "organizations":[{"id":"\(firstID)","name":"Stale organization"}]}
+            """
+            let (switching, fixtures) = controller(stale, holdAPI: true)
+            var discoveries: [[ClaudeOrganization]] = []
+            switching.onClaudeOrganizationsDiscovered = { discoveries.append($0) }
+            switching.setClaudeOrganizationID(firstID)
+            let firstRead = Task { try await switching.refresh() }
+            let view = try await heldView(fixtures)
+            check(view.apiCompletions.count == 1, "chosen organization API read can be held during a switch")
+            switching.setClaudeOrganizationID(secondID)
+            do {
+                _ = try await firstRead.value
+                check(false, "switching organization cancels the held refresh")
+            } catch {
+                check(error is CancellationError, "switching organization cancels the held refresh")
+            }
+            view.holdAPI = false
+            view.apiPayload = usage
+            let nextRead = Task { try await switching.refresh() }
+            view.apiCompletions.forEach { $0.resume(returning: stale) }
+            view.apiCompletions.removeAll()
+            let expected = try JSONDecoder().decode(ClaudeUsageResponse.self, from: Data(usage.utf8)).snapshot(now: .now)
+            check(try await nextRead.value.metrics == expected.metrics,
+                  "late completion from the old organization cannot replace the next refresh")
+            check(try await switching.refresh().metrics == expected.metrics && discoveries.isEmpty,
+                  "later refreshes and discovery callbacks contain nothing from the held payload")
+            check(view.apiArguments.count == 3 && view.apiArguments[0]["chosenOrganizationID"] as? String == firstID
+                && view.apiArguments.dropFirst().allSatisfy { $0["chosenOrganizationID"] as? String == secondID },
+                  "refreshes after a switch request only the new organization")
+        }
+
+        do {
+            let (automatic, fixtures) = controller(usage)
+            checkPageSnapshot(try await automatic.refresh(), "Automatic keeps the parsed page snapshot")
+            let view = fixtures.views[0]
+            let discoveryCalls = view.apiReadCount
+            check(discoveryCalls == 1 && view.apiArguments.allSatisfy {
+                $0["discoveryOnly"] as? Bool == true && $0["chosenOrganizationID"] is NSNull
+            }, "Automatic requests only discovery with no chosen organization")
+            checkPageSnapshot(try await automatic.refresh(), "Automatic keeps page values on a second refresh")
+            check(view.apiReadCount == discoveryCalls, "Automatic does not rediscover organizations within the hour")
+        }
+
+        do {
+            let (automatic, fixtures) = controller(discovery, holdAPI: true, discoveryTimeout: .milliseconds(100))
+            checkPageSnapshot(try await automatic.refresh(), "held discovery cannot time out a valid Automatic page reading")
+            let view = fixtures.views[0]
+            let heldFor = view.apiReadStartedAt?.duration(to: .now) ?? .zero
+            check(view.apiCompletions.count == 1 && heldFor >= .milliseconds(100),
+                  "Automatic returned after the discovery bound with the API read still held")
+            checkPageSnapshot(try await automatic.refresh(), "Automatic can refresh while the old discovery remains held")
+            check(view.apiReadCount == 1 && view.apiCompletions.count == 1,
+                  "held discovery is never resumed or repeated within the hour")
+        }
+
+        do {
+            let (automatic, _) = controller(discovery)
+            var discoveries: [[ClaudeOrganization]] = []
+            automatic.onClaudeOrganizationsDiscovered = { discoveries.append($0) }
+            checkPageSnapshot(try await automatic.refresh(), "organization discovery preserves the valid page snapshot")
+            check(discoveries == [[.init(id: secondID, name: "Synthetic team"),
+                                   .init(id: firstID, name: "Synthetic personal")]],
+                  "Automatic discovery delivers both organizations once and in response order")
         }
     }
 
@@ -236,6 +394,7 @@ import WebKit
         try await checkGrokConnection()
         try await checkResetPages()
         if CommandLine.arguments.contains("--dashboards-only") { return }
+        try await checkClaudeOrganizationReads()
         let diagnostics = DiagnosticsStore(baseDirectory: output, isEnabled: true)
         let store = WKWebsiteDataStore.nonPersistent()
         let fixtures = Fixtures()
@@ -432,7 +591,7 @@ import WebKit
                     view.apiPayload = payload
                     apiFixtures.views.append(view)
                     return view
-                }, claudeUsageReader: { view in
+                }, claudeUsageReader: { view, _ in
                     let fixture = view as! FixtureWebView
                     fixture.apiReadCount += 1
                     if fixture.holdAPI {
