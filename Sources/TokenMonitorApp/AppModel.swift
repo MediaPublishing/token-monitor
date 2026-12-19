@@ -329,7 +329,7 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in
                     self.refreshTasks[accountID] = nil
                     if let pendingTrigger = self.pendingForcedRefreshes.removeValue(forKey: accountID) {
-                        self.refresh(accountID, trigger: pendingTrigger, force: true)
+                        self.refresh(accountID, trigger: pendingTrigger)
                     }
                 }
             }
@@ -389,6 +389,7 @@ final class AppModel: ObservableObject {
         sessionCoordinator.cancelRefresh(accountID: accountID)
 
         if replacingExistingSession {
+            forgetClaudeOrganizations(for: accountID)
             balanceAlerts.clear(accountID)
             refreshTasks[accountID]?.cancel()
             resetChecks.removeValue(forKey: accountID)?.invalidate()
@@ -439,6 +440,7 @@ final class AppModel: ObservableObject {
         pendingForcedRefreshes[accountID] = nil
         refreshTasks[accountID]?.cancel()
         sessionCoordinator.cancelRefresh(accountID: accountID)
+        forgetClaudeOrganizations(for: accountID)
 
         Task { @MainActor [weak self] in
             guard let self else {
@@ -479,8 +481,9 @@ final class AppModel: ObservableObject {
               ClaudeOrganizationChoice.resolve(chosen: organizationID,
                   available: accounts[index].claudeOrganizations ?? []) != .notFound else { return }
         accounts[index].claudeOrganizationID = organizationID
+        // The old numbers belong to the previous organization; drop them before the new read.
         if let statusIndex = dashboardState.services.firstIndex(where: { $0.accountID == accountID }) {
-            dashboardState.services[statusIndex].snapshot?.bankedResets = nil
+            dashboardState.services[statusIndex].snapshot = nil
         }
         resetChecks.removeValue(forKey: accountID)?.invalidate()
         resetReminders.disconnect(accountID: accountID)
@@ -488,6 +491,16 @@ final class AppModel: ObservableObject {
         refreshTasks[accountID]?.cancel()
         sessionCoordinator.setClaudeOrganizationID(organizationID, for: accountID)
         refresh(accountID, trigger: .manual, force: true)
+    }
+
+    /// Another login can belong to other organizations, so the saved choice and list are dropped.
+    private func forgetClaudeOrganizations(for accountID: UUID) {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.service == .claude }),
+              accounts[index].claudeOrganizationID != nil || accounts[index].claudeOrganizations != nil else { return }
+        accounts[index].claudeOrganizationID = nil
+        accounts[index].claudeOrganizations = nil
+        sessionCoordinator.setClaudeOrganizationID(nil, for: accountID)
+        persistSnapshots()
     }
 
     func renameAccount(_ accountID: UUID, to name: String) {
