@@ -129,7 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.updateStatusItem(availableUpdate: version)
         }
         // @Published emits before storage changes; size from committed state on the next run loop.
-        dashboardSubscription = model.$dashboardState
+        dashboardSubscription = Publishers.CombineLatest(model.$dashboardState, model.$hiddenAccountIDs)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusItem()
@@ -479,10 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         case .authRequired:
             return .systemYellow
         case .refreshing:
-            if score >= 0.75 { return .systemGreen }
-            if score >= 0.5 { return .systemMint }
-            if score >= 0.25 { return .systemOrange }
-            return .systemRed
+            return .systemBlue
         case .stale:
             return score > 0.5 ? .systemOrange : .systemRed
         case .healthy:
@@ -516,7 +513,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model.statusMenuAccountArrangement == .byAccount
                     ? "Column \($0.column + 1)" : "\($0.column + 1).\($0.row + 1)"
             } ?? "+"
-            return "\(location) \(name): \(capacity), \(model.stateDescription(for: status))"
+            let notice = status.capacityNotice.map { "\($0.label) · " } ?? ""
+            return "\(location) \(name): \(notice)\(capacity), \(model.stateDescription(for: status))"
         }
         let limitDescription = model.statusMenuLimitDisplay == .both
             ? "Menu bar: Session / Total" + (model.statusMenuAccountArrangement == .byAccount ? " (top / bottom per account)" : "")

@@ -124,7 +124,7 @@ struct AppSourceBehaviorTests {
             contentsOf: rootURL.appendingPathComponent("Sources/TokenMonitorApp/AppDelegate.swift"),
             encoding: .utf8
         )
-        #expect(source.contains("dashboardSubscription = model.$dashboardState\n            .receive(on: RunLoop.main)"))
+        #expect(source.contains("Publishers.CombineLatest(model.$dashboardState, model.$hiddenAccountIDs)\n            .receive(on: RunLoop.main)"))
         #expect(source.contains("model.$showUsageDetails\n        )\n            .receive(on: RunLoop.main)"))
     }
 
@@ -242,7 +242,9 @@ struct AppSourceBehaviorTests {
         #expect(!dashboardView.contains("ScrollView"))
         #expect(dashboardView.contains("ServiceSectionView(status: status)"))
         #expect(dashboardView.contains("count: 3"))
-        #expect(dashboardView.contains("Image(systemName: \"arrow.clockwise\")"))
+        #expect(dashboardView.contains("Image(systemName: status.needsLogin ? \"person.crop.circle.badge.plus\" : \"arrow.clockwise\")"))
+        #expect(dashboardView.contains("if status.needsLogin {"))
+        #expect(dashboardView.contains("StatusLink(service: status.service)"))
         #expect(dashboardView.contains("minHeight: 58"))
         #expect(dashboardView.contains("model.showUsageDetails"))
         #expect(!dashboardView.contains("desiredPopoverHeight"))

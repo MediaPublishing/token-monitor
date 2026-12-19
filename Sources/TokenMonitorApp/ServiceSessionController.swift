@@ -77,6 +77,9 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
             parser = ChatGPTUsageParser()
         case .openCodeGo:
             parser = OpenCodeGoUsageParser()
+        case .gemini, .grok, .antigravity:
+            // Antigravity is read by AntigravityUsageReader. This parser rejects it.
+            parser = DashboardUsageParser(service: service)
         }
         self.dataStore = dataStore
         openCodeGoWorkspaceURL = service == .openCodeGo
@@ -136,7 +139,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
         useAuthenticatedLoginPageForNextRefresh = false
         browserController.prepareForAuthentication(
             onAuthenticated: { [weak self] in
-                if self?.service == .chatGPT || self?.service == .openCodeGo {
+                if self?.service == .chatGPT || self?.service == .openCodeGo || self?.service.isUsageDashboard == true {
                     self?.useAuthenticatedLoginPageForNextRefresh = true
                 }
                 onAuthenticated()
@@ -372,10 +375,12 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 let snapshot = try diagnosticsStore.performance.measure(.usageParsing, provider: service, reader: diagnosticReader) {
                     try parser.parse(extract: extract, now: Date())
                 }
-                if service == .chatGPT, snapshot.bankedResets == nil,
+                if service.supportsResetGrants, snapshot.bankedResets == nil,
                    BankedResetParser.isLoading(extract), index < delays.count - 1 {
                     continue
                 }
+                await checkReset(snapshot)
+                guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
                 writeDebugRecord(from: extract, outcome: .success, message: nil)
                 finishRefresh(with: .success(snapshot))
                 return
@@ -386,7 +391,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 case .authRequired:
                     // Account redirects and client-side hydration can briefly
                     // show login text before the existing session is resolved.
-                    if index < delays.count - 1, service == .openCodeGo || backgroundWebView.isLoading { continue }
+                    if index < delays.count - 1, service == .openCodeGo || service == .grok || backgroundWebView.isLoading { continue }
                     if let latestExtract {
                         writeDebugRecord(from: latestExtract, outcome: .authRequired, message: String(describing: parseError))
                     }
@@ -405,7 +410,10 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                             catch { response = nil }
                             guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
                             if let response {
-                                if let snapshot = try? response.snapshot(now: Date()) {
+                                if var snapshot = try? response.snapshot(now: Date()) {
+                                    snapshot.bankedResets = BankedResetParser.parse(latestExtract, now: snapshot.capturedAt)
+                                    await checkReset(snapshot)
+                                    guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
                                     writeDebugRecord(from: latestExtract, outcome: .success, message: nil, claudeUsage: response)
                                     finishRefresh(with: .success(snapshot))
                                     return
@@ -452,9 +460,14 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     private func evaluateCurrentPage() async throws -> ServicePageExtract {
         let activity = diagnosticsStore.performance.begin(.pageExtraction, provider: service, reader: diagnosticReader)
         defer { diagnosticsStore.performance.end(activity) }
-        let payload = try await backgroundWebView.tm_evaluateJavaScript(extractionScript(for: service))
+        let payload = try await backgroundWebView.tm_evaluateJavaScript(extractionScript(for: service, navigate: true))
 
         return try decodePageExtract(payload)
+    }
+
+    private func checkReset(_ snapshot: ServiceSnapshot) async {
+        guard service.supportsResetGrants, let accountID else { return }
+        await ResetAutomation.shared.check(snapshot, id: accountID, webView: backgroundWebView)
     }
 
     private func snapshotFromAuthenticatedLoginPage() async throws -> ServiceSnapshot {
@@ -479,7 +492,7 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 }
 
                 let snapshot = try parser.parse(extract: extract, now: Date())
-                if service == .chatGPT, snapshot.bankedResets == nil,
+                if service.supportsResetGrants, snapshot.bankedResets == nil,
                    BankedResetParser.isLoading(extract), index < delays.count - 1 {
                     continue
                 }
@@ -693,6 +706,13 @@ private func serviceWebsiteHosts(_ service: ServiceKind) -> [String] {
         return ["claude.ai", "anthropic.com"]
     case .openCodeGo:
         return ["opencode.ai"]
+    case .gemini, .grok:
+        // Dashboard accounts always have a dedicated store. Never clear SSO
+        // domains in the shared store if that invariant changes.
+        return []
+    case .antigravity:
+        // Read with agy, never through a web session.
+        return []
     }
 }
 
@@ -783,8 +803,105 @@ private extension ServicePageExtract {
     }
 }
 
-private func extractionScript(for service: ServiceKind) -> String {
+func extractionScript(for service: ServiceKind, navigate: Bool = false, retry: Bool = false) -> String {
     switch service {
+    case .antigravity:
+        // Read with agy, never from a page. Return an empty extract.
+        return #"JSON.stringify({service: "\#(service.rawValue)", pageTitle: "", url: "", bodyText: "", segments: []});"#
+    case .gemini, .grok:
+        return #"""
+        (() => {
+          const result = bodyText => JSON.stringify({service: "\#(service.rawValue)", pageTitle: "Usage",
+            url: location.origin + location.pathname, bodyText, segments: []});
+          if (location.origin !== "https://\#(service.usageURL.host!)") return result("");
+          const gemini = \#(service == .gemini ? "true" : "false");
+          if (!gemini && !/^\/dashboard(\/|$)/.test(location.pathname)) return result("");
+          const visible = node => node.getClientRects().length && !node.closest('[aria-hidden="true"],[hidden]');
+          const label = node => (node.getAttribute("aria-label") || node.innerText || "").trim();
+          const billing = /^(?:usage\s*(?:&|and)\s*billing|nutzung\s*(?:&|und)\s*abrechnung)$/i;
+          const usage = gemini ? /^(usage limits|nutzungslimits|nutzungsgrenzen)$/i : /^(usage|nutzung|verbrauch)$/i;
+          if (!gemini) {
+            // Overview also has a "Weekly included usage" teaser. Prefer the
+            // workspace's own usage link over any summary on the landing page.
+            if (\#(navigate ? "true" : "false")) {
+              const destinations = [...document.querySelectorAll("a[href]")].filter(n => {
+                if (!(n instanceof HTMLAnchorElement) || !visible(n) || !(billing.test(label(n)) || billing.test(n.innerText.trim())) ||
+                    n.closest('[role="dialog"],[data-message-id],[contenteditable]')) return false;
+                const url = new URL(n.href);
+                return url.origin === location.origin && /^\/dashboard(\/|$)/.test(url.pathname)
+                  && !url.username && !url.password && n.getAttribute("aria-current") !== "page"
+                  && (url.pathname !== location.pathname || (url.search && url.search !== location.search));
+              });
+              if (destinations.length === 1 && (!destinations[0].dataset.tmOpened || \#(retry ? "true" : "false"))) {
+                destinations[0].dataset.tmOpened = "usage";
+                destinations[0].click();
+                return result("");
+              }
+            }
+            // The workspace dashboard has no guaranteed <main>. Read the included
+            // card only, not product percentages or the adjacent monthly spend.
+            const headings = [...document.querySelectorAll('div,span,p,h1,h2,h3,h4,h5,label,dt,strong')]
+              .filter(n => n.firstChild?.nodeType === 3 && /^weekly included usage$/i.test(n.firstChild.textContent.trim())
+                && visible(n) && !n.closest('nav,aside,user-query,model-response,[data-message-id],[contenteditable]'));
+            if (headings.length > 1) return result("");
+            if (headings.length === 1) {
+              let node = headings[0], found = "";
+              for (let i = 0; node && node !== document.body && i < 9; i++, node = node.parentElement) {
+                const block = node.innerText || "";
+                if (block.length > 1600) break;
+                // Stop at the first container that includes a different billing card.
+                if (/additional usage|credit balance|buy credits|tokens per day/i.test(block)) break;
+                const card = block.replace(/[\u200b-\u200f\ufeff]/g, "");
+                // The header may contain help text. The total has an explicit
+                // direction ("1% used"); the product split ("Grok Bot 1%") does not.
+                const totals = [...card.matchAll(/(?:^|[^\d.,\-])(\d{1,3}(?:[.,]\d+)?)\s*%\s*(used|remaining|left)/gi)];
+                if (totals.length > 1) return result("");
+                if (!totals.length) continue;
+                const total = totals[0];
+                found = "Weekly included usage\n" + total[1] + "% " + total[2];
+                const reset = card.match(/\bResets?\s+[A-Za-z]{3,9}\s+\d{1,2},\s+\d{4}\s*\(UTC\)/i);
+                if (reset) return result(found + "\n" + reset[0].replace(/\s+/g, " "));
+                const otherTime = card.split("\n").map(s => s.trim()).find(s => /^Resets? [\w .,():+-]{1,65}$/i.test(s));
+                if (otherTime) return result(found + "\n" + otherTime);
+              }
+              if (found || document.querySelector('a[data-tm-opened="usage"]')) return result(found);
+            }
+          }
+          const panel = [...document.querySelectorAll('usage-limits,usage-limits-dialog,[role="dialog"],[role="tabpanel"],main section,main,mat-dialog-container')]
+            .filter(visible).find(n => !n.querySelector('message-content,user-query,model-response,[contenteditable="true"],[data-message-id],textarea')
+              && (gemini ? /(?:usage limits|nutzungslimits|nutzungsgrenzen)/i : /usage|nutzung|verbrauch/i).test(n.innerText)
+              && /(?:weekly|5[- ]hour|wöchentlich|wochenlimit|5[- ]stunden)/i.test(n.innerText));
+          if (panel) {
+            const lines = panel.innerText.split('\n').map(s => s.trim()).filter(Boolean);
+            const safe = lines.map(s => s.length <= 100 && /^(?:(?:shared )?weekly|five[- ]hour|5[- ](?:hour|stunden)|wöchentlich|wochenlimit|resets?\b|zurücksetzung|wird .+zurückgesetzt|\d+(?:[.,]\d+)?\s*%|used$|remaining$|verbleibend$|verwendet$|genutzt$)/i.test(s) ? s : "---");
+            return result(safe.join('\n').replace(/%\n(?=used|remaining|verbleibend|verwendet|genutzt)/gi, '% '));
+          }
+          if (\#(navigate ? "true" : "false")) {
+            const links = [...document.querySelectorAll(gemini
+              ? 'nav a,aside a,nav button,aside button,[role="menuitem"],[role="tab"],button[aria-label]'
+              : 'a[href],button,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[data-sidebar="menu-button"]')].filter(visible);
+            const open = (pattern, key) => {
+              const matches = links.filter(n => {
+                if (!(pattern.test(label(n)) || (!gemini && pattern.test((n.innerText || "").trim()))) ||
+                    n.disabled || n.getAttribute("aria-selected") === "true" || n.getAttribute("aria-current") === "page") return false;
+                if (!gemini && (n.form || n.closest('[role="dialog"],[data-message-id],[contenteditable]'))) return false;
+                if (!n.href) return true;
+                const url = new URL(n.href);
+                return url.origin === location.origin && url.href !== location.href &&
+                  (gemini || /^\/dashboard(\/|$)/.test(url.pathname));
+              });
+              if (matches.length !== 1 || (matches[0].dataset.tmOpened && !\#(retry ? "true" : "false"))) return false;
+              matches[0].dataset.tmOpened = key;
+              matches[0].click();
+              return true;
+            };
+            if (!gemini && links.some(n => billing.test(label(n)) || billing.test((n.innerText || "").trim()))) {
+              open(billing, "usage");
+            } else if (!open(usage, "usage") && gemini) open(/^(settings(?: & help)?|einstellungen(?: und hilfe)?)$/i, "settings");
+          }
+          return result("");
+        })()
+        """#
     case .claude:
         return """
         (() => {
@@ -830,6 +947,8 @@ private func extractionScript(for service: ServiceKind) -> String {
             url: location.href,
             bodyText,
             segments: Array.from(new Set(interesting)).slice(0, 200),
+            bankedResetText: (document.body?.innerText || "").split(/\\n(?:Limit resets|Limit-Zurücksetzungen|Limit-Resets|Gespeicherte Resets)\\s*\\n/i)[1]?.split(/\\n(?:Extra usage|Usage credits|History of usage|Zusätzliche Nutzung)\\b/i)[0]?.trim() || null,
+            pageTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             links: []
           });
         })();

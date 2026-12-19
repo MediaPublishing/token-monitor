@@ -4,6 +4,58 @@ public protocol UsageParsing: Sendable {
     func parse(extract: ServicePageExtract, now: Date) throws -> ServiceSnapshot
 }
 
+/// Only quota cards from a verified dashboard. Never treat an unlabeled progress
+/// meter, a credit balance or chat text as a percentage of a subscription.
+public struct DashboardUsageParser: UsageParsing {
+    let service: ServiceKind
+    public init(service: ServiceKind) { self.service = service }
+
+    public func parse(extract: ServicePageExtract, now: Date) throws -> ServiceSnapshot {
+        guard service.isUsageDashboard, extract.service == service,
+              let url = URL(string: extract.url), url.scheme == "https", url.host == service.usageURL.host,
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              service != .grok || GrokUsagePage(url) == .dashboard else {
+            throw UsageParseError.authRequired(service.loginRequiredMessage)
+        }
+        let invalid = UsageParseError.unsupportedLayout(service == .grok
+            ? "Could not read Weekly included usage in Grok. Reopen Usage & Billing."
+            : "Open \(service.displayName) usage limits, then click Read usage.")
+        let lines = normalizedLines(from: extract.bodyText)
+        var metrics: [UsageMetric] = []
+        var headings = [
+            ("five-hour-limit", "5 hour", #"^(?:5[- ]hour|five[- ]hour|5[- ]stunden)(?:[- ](?:usage|limit|nutzung|nutzungslimit|window)){0,2}$"#),
+            ("weekly-limit", service == .grok ? "Shared weekly" : "Weekly", #"^(?:shared weekly|weekly shared|weekly|wöchentlich(?:es|e)?|wochenlimit)(?:[- ](?:usage|limit|pool|nutzung|nutzungslimit|window)){0,2}$"#)
+        ]
+        if service == .grok {
+            headings.append(("weekly-limit", "Shared weekly", #"^weekly included usage$"#))
+        }
+        for (index, title) in lines.enumerated() {
+            guard let (key, label, _) = headings.first(where: {
+                title.lowercased().range(of: $0.2, options: .regularExpression) != nil
+            }) else { continue }
+            var reading: String?
+            var reset: String?
+            for line in lines.dropFirst(index + 1).prefix(service == .grok ? 8 : 3) {
+                if service == .grok, reading != nil,
+                   line.range(of: #"^(?:Grok(?: Bot| Build)?|Cursor)\s+\d{1,3}(?:[.,]\d+)?\s*%$"#, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                if isResetLine(line) { reset = line; continue }
+                guard line.range(of: #"^\d{1,3}([.,]\d+)?\s*%\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+                      let value = normalizedProgressValue(line) else { break }
+                guard reading == nil else { throw invalid }
+                reading = value
+            }
+            guard let reading, let progress = percentage(from: reading) else { continue }
+            let metric = UsageMetric(key: key, title: label, valueText: reading, subtitle: reset, progress: progress, style: .progress)
+            if let existing = metrics.first(where: { $0.key == key }) {
+                guard existing == metric else { throw invalid }
+            } else { metrics.append(metric) }
+        }
+        guard !metrics.isEmpty else { throw invalid }
+        return ServiceSnapshot(service: service, capturedAt: now, pageTitle: "Usage",
+                               url: service.usageURL.absoluteString, metrics: metrics)
+    }
+}
+
 public struct ClaudeUsageParser: UsageParsing {
     public init() {}
 
@@ -148,7 +200,8 @@ public struct ClaudeUsageParser: UsageParsing {
             capturedAt: now,
             pageTitle: extract.pageTitle,
             url: extract.url,
-            metrics: metrics
+            metrics: metrics,
+            bankedResets: BankedResetParser.parse(extract, now: now)
         )
     }
 }
@@ -702,14 +755,8 @@ private func claudeMoneyValues(in text: String) -> [String] {
 }
 
 private func isUsageUsedValue(_ text: String) -> Bool {
-    let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    let patterns = [
-        #"\d+(?:[.,]\d+)?\s*%\s*used"#,
-        #"\d+(?:[.,]\d+)?\s*%\s*(genutzt|verwendet|verbraucht)"#
-    ]
-    return patterns.contains { pattern in
-        normalized.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
-    }
+    guard text.contains("%"), let value = normalizedProgressValue(text) else { return false }
+    return value.hasSuffix("% used") && percentage(from: text) == percentage(from: value)
 }
 
 private func isResetLine(_ text: String) -> Bool {
@@ -759,8 +806,9 @@ private func firstClaudeLimitLine(after index: Int, in lines: [String], matching
     let headings = [
         "Current session", "Aktuelle Sitzung", "Sitzung",
         "All models", "Alle Modelle", "This week", "Diese Woche",
-        "Sonnet only", "Nur Sonnet", "Fable", "Fable this week", "Fable diese Woche",
-        "Claude Design", "Extra usage", "Usage credits", "Zusätzliche Nutzung"
+        "Sonnet", "Sonnet only", "Nur Sonnet", "Opus", "Opus only", "Nur Opus",
+        "Fable", "Fable this week", "Fable diese Woche", "Claude Design", "Limit resets", "Limit-Resets",
+        "Extra usage", "Usage credits", "Zusätzliche Nutzung", "Zusätzliche Verwendung", "Nutzungsguthaben"
     ]
     guard index + 1 < lines.endIndex else { return nil }
     for line in lines[(index + 1)...] {
@@ -772,6 +820,9 @@ private func firstClaudeLimitLine(after index: Int, in lines: [String], matching
     return nil
 }
 
+// Never recover a positive suffix from a negative or malformed counter.
+private let quotaNumber = #"(?<![\d.,+−-])\d+(?:[.,]\d+)?"#
+
 private func normalizedProgressValue(_ text: String) -> String? {
     let normalized = text
         .replacingOccurrences(of: "\n", with: " ")
@@ -779,8 +830,8 @@ private func normalizedProgressValue(_ text: String) -> String? {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 
     let patterns = [
-        #"(\d+(?:[.,]\d+)?)\s*%\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)"#,
-        #"(\d+(?:[.,]\d+)?)\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)"#
+        #"(\#(quotaNumber))\s*%\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)\b"#,
+        #"(\#(quotaNumber))\s*(remaining|left|used|verbleibend|übrig|genutzt|verwendet|verbraucht)\b"#
     ]
 
     for pattern in patterns {
@@ -795,6 +846,7 @@ private func normalizedProgressValue(_ text: String) -> String? {
         }
 
         let value = normalized[valueRange]
+        guard percentage(from: "\(value)%") != nil else { return nil }
         let status = normalized[statusRange].lowercased()
         let remainingStatuses = ["remaining", "left", "verbleibend", "übrig"]
         return "\(value)% \(remainingStatuses.contains(status) ? "remaining" : "used")"
@@ -810,7 +862,7 @@ private func normalizedOpenCodeGoPercentage(_ text: String) -> String? {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 
     guard let range = normalized.range(
-        of: #"(\d+(?:[.,]\d+)?)\s*%"#,
+        of: quotaNumber + #"\s*%"#,
         options: .regularExpression
     ) else {
         return nil
@@ -820,10 +872,9 @@ private func normalizedOpenCodeGoPercentage(_ text: String) -> String? {
         .replacingOccurrences(of: " ", with: "")
         .replacingOccurrences(of: ",", with: ".")
 
-    if normalized.localizedCaseInsensitiveContains("remaining") {
-        return "\(value) remaining"
-    }
-
+    // Bare OpenCode meters report usage; an explicit direction takes precedence.
+    if let directed = normalizedProgressValue(normalized) { return directed }
+    if normalized.localizedCaseInsensitiveContains("remaining") { return "\(value) remaining" }
     return "\(value) used"
 }
 
@@ -904,14 +955,14 @@ private func remainingProgress(fromUsedText valueText: String) -> Double? {
 }
 
 private func percentage(from valueText: String) -> Double? {
-    guard let range = valueText.range(of: #"(\d+(?:[.,]\d+)?)\s*%"#, options: .regularExpression) else {
+    guard let range = valueText.range(of: quotaNumber + #"\s*%"#, options: .regularExpression) else {
         return nil
     }
 
     let numberText = String(valueText[range])
         .replacingOccurrences(of: "%", with: "")
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let value = Double(numberText.replacingOccurrences(of: ",", with: ".")) else {
+    guard let value = Double(numberText.replacingOccurrences(of: ",", with: ".")), (0...100).contains(value) else {
         return nil
     }
 

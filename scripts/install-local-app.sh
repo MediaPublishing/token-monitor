@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SOURCE="$ROOT/dist/TokenMonitor.app"
+SOURCE="${TOKEN_MONITOR_DIST_DIR:-$ROOT/dist}/TokenMonitor.app"
 TARGET="/Applications/TokenMonitor.app"
 IDENTIFIER="com.mediapublishing.tokenmonitor"
 MODE="${1:-install}"
@@ -53,7 +53,14 @@ fi
 # Keep the old bundle outside Trash so app cleaners cannot offer to delete its sign-in data.
 if [[ -e "$TARGET" ]]; then mv "$TARGET" "$PREVIOUS"; fi
 mv "$STAGED" "$TARGET"
-open "$TARGET"
+# LaunchServices can still point at the terminated process immediately after
+# a swap (-600). The previous process has exited, so start a fresh background instance.
+open -g -n "$TARGET"
+sleep 2
+if ! pgrep -f '^/Applications/TokenMonitor[.]app/Contents/MacOS/TokenMonitorApp($| )' >/dev/null; then
+    printf 'Updated app did not stay running; restoring previous app.\n' >&2
+    exit 1
+fi
 trap - EXIT
 printf 'Installed %s. Previous app: %s\n' "$TARGET" "$PREVIOUS"
 printf 'Account settings and WebKit data were not read, copied or removed.\n'

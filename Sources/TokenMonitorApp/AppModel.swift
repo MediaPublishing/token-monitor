@@ -43,11 +43,13 @@ final class AppModel: ObservableObject {
         static let openCodeGoEnabled = "openCodeGoEnabled"
         static let menuBarAccountIDs = "menuBarAccountIDs"
         static let menuBarSelectionIDs = "menuBarSelectionIDs"
+        static let hiddenAccountIDs = "hiddenAccountIDs"
     }
 
     @Published private(set) var dashboardState: DashboardState
     @Published private(set) var accounts: [MonitoredAccount]
     @Published private(set) var menuBarAccountSelection: MenuBarAccountSelection
+    @Published private(set) var hiddenAccountIDs: Set<UUID>
     @Published private(set) var popoverScreen: PopoverScreen = .dashboard
     @Published private(set) var isPopoverVisible = false
     @Published var popoverMaximumHeight: CGFloat = 760
@@ -66,6 +68,7 @@ final class AppModel: ObservableObject {
     let snapshotDirectoryURL: URL
     let diagnosticsDirectoryURL: URL
     let resetReminders = ResetReminderController()
+    let balanceAlerts = BalanceNotifier()
     let analytics: ProjectAnalyticsModel
 
     private let snapshotStore: SnapshotPersisting
@@ -77,6 +80,7 @@ final class AppModel: ObservableObject {
     private var refreshTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingForcedRefreshes: [UUID: RefreshTrigger] = [:]
     private var backgroundRefreshTimer: Timer?
+    private var resetChecks: [UUID: Timer] = [:]
 
     init(
         snapshotStore: SnapshotPersisting = FileSnapshotStore(),
@@ -111,6 +115,8 @@ final class AppModel: ObservableObject {
         )
         showUsageDetails = UserDefaults.standard.bool(forKey: Keys.showUsageDetails)
         openCodeGoEnabled = UserDefaults.standard.bool(forKey: Keys.openCodeGoEnabled)
+        hiddenAccountIDs = Set((UserDefaults.standard.stringArray(forKey: Keys.hiddenAccountIDs) ?? [])
+            .compactMap(UUID.init(uuidString:)))
         menuBarAccountSelection = MenuBarAccountSelection(
             accountIDs: UserDefaults.standard.dictionary(forKey: Keys.menuBarSelectionIDs) as? [String: [String]],
             legacyAccountIDs: UserDefaults.standard.dictionary(forKey: Keys.menuBarAccountIDs) as? [String: String] ?? [:]
@@ -151,21 +157,46 @@ final class AppModel: ObservableObject {
 
         syncLaunchAtLoginRegistration()
         resetReminders.start()
-        for account in accounts where account.service == .chatGPT {
+        for account in accounts where account.service.supportsResetGrants {
             resetReminders.update(account.snapshot?.bankedResets, accountID: account.id, accountName: account.name)
+            planResetCheck(account.id)
         }
         updateController.start()
 
         backgroundRefreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isPopoverVisible else {
-                    return
-                }
-                self.refreshAll(trigger: .background)
+                self?.refreshAll(trigger: .background)
             }
         }
 
         refreshAll(trigger: .launch)
+    }
+
+    func setAutomaticResets(_ enabled: Bool) {
+        ResetAutomation.shared.setEnabled(enabled)
+        for account in accounts where account.service.supportsResetGrants {
+            planResetCheck(account.id)
+            if enabled, dashboardState.account(account.id)?.snapshot != nil {
+                refresh(account.id, trigger: .background, force: true)
+            }
+        }
+    }
+
+    private func planResetCheck(_ id: UUID) {
+        resetChecks.removeValue(forKey: id)?.invalidate()
+        guard ResetAutomation.shared.enabled,
+              let inventory = dashboardState.account(id)?.snapshot?.bankedResets,
+              let date = ResetRedemption.nextCheck(inventory, now: Date()) else { return }
+        // A timer only requests a fresh read. Cached values can never authorize a click.
+        let timer = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, ResetAutomation.shared.enabled else { return }
+                self.planResetCheck(id)
+                self.refresh(id, trigger: .background, force: true)
+            }
+        }
+        resetChecks[id] = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func didOpenPopover() {
@@ -199,16 +230,40 @@ final class AppModel: ObservableObject {
 
     func refreshAll(trigger: RefreshTrigger) {
         for account in enabledAccounts {
-            refresh(account.id, trigger: trigger, force: trigger == .manual)
+            let status = dashboardState.account(account.id)
+            if trigger == .background {
+                if let deadline = status?.monitoring.retryAfter, deadline > Date() { continue }
+                // agy writes a log file per run, so its limits are read less often.
+                let minimumAge: TimeInterval = account.service.readsLocalCommand ? 840 : 240
+                if let last = status?.lastSuccessfulRefresh, Date().timeIntervalSince(last) < minimumAge { continue }
+            }
+            if trigger == .manual && !isAccountVisible(account.id) && popoverScreen == .dashboard { continue }
+            refresh(account.id, trigger: trigger)
         }
     }
 
+    func isAccountVisible(_ id: UUID) -> Bool {
+        !hiddenAccountIDs.contains(id)
+    }
+
+    // Visibility is a display filter. Keep refresh, reminders and the saved bar order independent.
+    func setAccountVisible(_ id: UUID, _ visible: Bool) {
+        guard accounts.contains(where: { $0.id == id }), isAccountVisible(id) != visible else { return }
+        if visible { hiddenAccountIDs.remove(id) } else { hiddenAccountIDs.insert(id) }
+        UserDefaults.standard.set(hiddenAccountIDs.map(\.uuidString).sorted(), forKey: Keys.hiddenAccountIDs)
+    }
+
+    func canShowInDashboard(_ status: ServiceStatus) -> Bool {
+        if status.service.isOptInProvider { return status.snapshot != nil }
+        if status.service == .openCodeGo { return openCodeGoEnabled && (status.snapshot != nil || !status.isPrimary) }
+        return true
+    }
+
     var dashboardServices: [ServiceStatus] {
-        let order: [ServiceKind] = [.chatGPT, .claude, .openCodeGo]
+        let order: [ServiceKind] = [.chatGPT, .claude, .gemini, .grok, .antigravity, .openCodeGo]
         return order.flatMap { service in
             dashboardState.services.filter { status in
-                status.service == service &&
-                (service != .openCodeGo || (openCodeGoEnabled && (status.snapshot != nil || !status.isPrimary)))
+                status.service == service && isAccountVisible(status.accountID) && canShowInDashboard(status)
             }
         }
     }
@@ -219,6 +274,9 @@ final class AppModel: ObservableObject {
 
     var statusMenuServices: [ServiceKind] {
         var services: [ServiceKind] = [.chatGPT, .claude]
+        services += [ServiceKind.gemini, .grok, .antigravity].filter { service in
+            dashboardState.services.contains { $0.service == service && $0.snapshot != nil }
+        }
         if openCodeGoEnabled {
             services.append(.openCodeGo)
         }
@@ -226,7 +284,12 @@ final class AppModel: ObservableObject {
     }
 
     var isRefreshing: Bool {
-        !refreshTasks.isEmpty
+        dashboardState.services.contains {
+            if case .refreshing = $0.refreshState {
+                return popoverScreen != .dashboard || isAccountVisible($0.accountID)
+            }
+            return false
+        }
     }
 
     func refresh(_ service: ServiceKind, trigger: RefreshTrigger, force: Bool = false) {
@@ -276,17 +339,24 @@ final class AppModel: ObservableObject {
                         event: .account(accountID, .refreshSucceeded(snapshot))
                     )
                     self.persistSnapshots()
-                    if service == .chatGPT {
+                    self.balanceAlerts.observe(snapshot, id: accountID)
+                    if service.supportsResetGrants {
                         self.resetReminders.update(snapshot.bankedResets, accountID: accountID, accountName: status.accountName)
+                        self.planResetCheck(accountID)
+                        if ResetAutomation.shared.needsVerification(accountID) {
+                            self.pendingForcedRefreshes[accountID] = .background
+                        }
                     }
                 }
             } catch let parseError as UsageParseError {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.applyParseError(parseError, for: accountID)
                 }
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     DashboardReducer.reduce(
                         &self.dashboardState,
@@ -305,6 +375,7 @@ final class AppModel: ObservableObject {
 
     func openLogin(accountID: UUID, replacingExistingSession: Bool = false) {
         guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+        let needsLogin = dashboardState.account(accountID)?.needsLogin == true || replacingExistingSession
         let service = account.service
         // Connecting an optional provider also opts it into refreshes and the menu.
         if service == .openCodeGo && !openCodeGoEnabled {
@@ -313,8 +384,10 @@ final class AppModel: ObservableObject {
         sessionCoordinator.cancelRefresh(accountID: accountID)
 
         if replacingExistingSession {
+            balanceAlerts.clear(accountID)
             refreshTasks[accountID]?.cancel()
-            if service == .chatGPT { resetReminders.disconnect(accountID: accountID) }
+            resetChecks.removeValue(forKey: accountID)?.invalidate()
+            if service.supportsResetGrants { resetReminders.disconnect(accountID: accountID) }
             DashboardReducer.reduce(
                 &dashboardState,
                 event: .account(accountID, .disconnected(message: "Connect account"))
@@ -336,7 +409,8 @@ final class AppModel: ObservableObject {
                 if case .refreshing(trigger: .login) = self.dashboardState.account(accountID)?.refreshState {
                     DashboardReducer.reduce(
                         &self.dashboardState,
-                        event: .account(accountID, .refreshFailed(message: "Reconnect window closed before a successful refresh"))
+                        event: .account(accountID, needsLogin ? .authRequired(message: "Sign in to continue") :
+                            .refreshFailed(message: "Reconnect window closed before a successful refresh"))
                     )
                 }
             }
@@ -353,8 +427,10 @@ final class AppModel: ObservableObject {
 
     func disconnect(accountID: UUID) {
         guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+        balanceAlerts.clear(accountID)
         let service = account.service
-        if service == .chatGPT { resetReminders.disconnect(accountID: accountID) }
+        resetChecks.removeValue(forKey: accountID)?.invalidate()
+        if service.supportsResetGrants { resetReminders.disconnect(accountID: accountID) }
         pendingForcedRefreshes[accountID] = nil
         refreshTasks[accountID]?.cancel()
         sessionCoordinator.cancelRefresh(accountID: accountID)
@@ -405,13 +481,16 @@ final class AppModel: ObservableObject {
 
     func removeAccount(_ accountID: UUID) {
         guard let account = accounts.first(where: { $0.id == accountID }), !account.isPrimary else { return }
-        if account.service == .chatGPT { resetReminders.disconnect(accountID: accountID) }
+        balanceAlerts.clear(accountID)
+        resetChecks.removeValue(forKey: accountID)?.invalidate()
+        if account.service.supportsResetGrants { resetReminders.disconnect(accountID: accountID) }
         pendingForcedRefreshes[accountID] = nil
         refreshTasks[accountID]?.cancel()
         sessionCoordinator.cancelRefresh(accountID: accountID)
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.sessionCoordinator.remove(accountID)
+            self.setAccountVisible(accountID, true)
             self.accounts.removeAll { $0.id == accountID }
             self.dashboardState.services.removeAll { $0.accountID == accountID }
             var selection = self.menuBarAccountSelection
@@ -437,7 +516,8 @@ final class AppModel: ObservableObject {
         statusMenuServices.flatMap { service in
             menuBarAccounts(for: service).compactMap { dashboardState.account($0.id) }
         }.filter { status in
-            guard let snapshot = status.snapshot else { return true }
+            guard isAccountVisible(status.accountID) else { return false }
+            guard let snapshot = status.snapshot else { return !status.service.isOptInProvider }
             switch statusMenuLimitDisplay {
             case .session: return snapshot.observedStatusMenuSessionScore != nil
             case .total: return snapshot.observedStatusMenuTotalScore != nil
@@ -688,6 +768,9 @@ final class AppModel: ObservableObject {
         case let .success(lastSuccess):
             return "Updated \(relativeDateText(from: lastSuccess))"
         case let .stale(lastSuccess, message):
+            if message == "Last successful snapshot" {
+                return "Saved reading from \(relativeDateText(from: lastSuccess))"
+            }
             return "\(message) · last good snapshot \(relativeDateText(from: lastSuccess))"
         case let .authRequired(message):
             return message
@@ -701,11 +784,11 @@ final class AppModel: ObservableObject {
     }
 
     var lastRefreshText: String {
-        let lastRefresh = enabledAccounts
-            .compactMap { dashboardState.account($0.id)?.lastSuccessfulRefresh }
-            .max()
-
-        guard let lastRefresh else {
+        let visible = dashboardServices
+        guard !visible.isEmpty else { return "All accounts hidden" }
+        let stale = visible.filter { $0.connectionStatus == .stale }.count
+        if stale > 0 { return stale == 1 ? "1 account out of date" : "\(stale) accounts out of date" }
+        guard let lastRefresh = visible.compactMap(\.lastSuccessfulRefresh).max() else {
             return "No successful refresh yet"
         }
 
@@ -799,7 +882,8 @@ final class AppModel: ObservableObject {
 
     private var enabledAccounts: [MonitoredAccount] {
         accounts.filter { account in
-            account.service != .openCodeGo || openCodeGoEnabled
+            (!account.service.isOptInProvider || dashboardState.account(account.id)?.snapshot != nil)
+                && (account.service != .openCodeGo || openCodeGoEnabled)
         }
     }
 
@@ -824,6 +908,7 @@ final class AppModel: ObservableObject {
     }
 
     private func relativeDateText(from date: Date) -> String {
+        if abs(date.timeIntervalSinceNow) < 5 { return "just now" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: date, relativeTo: Date())

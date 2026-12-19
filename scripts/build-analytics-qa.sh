@@ -20,7 +20,7 @@ swiftc -swift-version 6 -sdk "$SDK" -emit-library -emit-module -module-name Toke
     -o "$CORE/libTokenMonitorCore.dylib"
 sources=()
 while IFS= read -r file; do sources+=("$file"); done < <(
-    rg --files Sources/TokenMonitorApp -g '*.swift' | rg -v 'TokenMonitorApplication.swift|AppDelegate.swift'
+    find Sources/TokenMonitorApp -name '*.swift' ! -name TokenMonitorApplication.swift ! -name AppDelegate.swift
 )
 swiftc -swift-version 6 -sdk "$SDK" -parse-as-library -I "$CORE" -L "$CORE" -lTokenMonitorCore \
     -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker "$SPARKLE" \

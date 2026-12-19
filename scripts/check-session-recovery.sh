@@ -3,6 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 SDK="${TOKEN_MONITOR_QA_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
+if [[ ! -d "$SDK" ]]; then SDK="$(xcrun --show-sdk-path)"; fi
 WORK="$ROOT/.build/session-recovery-proof"
 CORE="$WORK/core"
 APP="$WORK/SessionRecoveryProof.app"
@@ -13,6 +14,7 @@ swiftc -swift-version 6 -sdk "$SDK" -parse-as-library -I "$CORE" -L "$CORE" -lTo
   -Xlinker -rpath -Xlinker "$CORE" Sources/TokenMonitorApp/DiagnosticsStore.swift \
   Sources/TokenMonitorApp/RefreshDiagnosticsPrivacy.swift Sources/TokenMonitorApp/ClaudeUsageAPI.swift \
   Sources/TokenMonitorApp/ServiceLoginWindowController.swift Sources/TokenMonitorApp/ServiceSessionController.swift \
+  Sources/TokenMonitorApp/ResetAutomation.swift \
   scripts/check-session-recovery.swift -o "$APP/Contents/MacOS/SessionRecoveryProof"
 cp Sources/TokenMonitorApp/Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.mediapublishing.tokenmonitor.session-recovery-proof' \
@@ -28,4 +30,4 @@ for _ in {1..100}; do
 done
 PORT="$(head -n 1 "$PORT_FILE")"
 [[ "$PORT" =~ ^[0-9]+$ ]]
-"$APP/Contents/MacOS/SessionRecoveryProof" "http://127.0.0.1:$PORT" "$WORK/output"
+"$APP/Contents/MacOS/SessionRecoveryProof" "http://127.0.0.1:$PORT" "$WORK/output" "$@"

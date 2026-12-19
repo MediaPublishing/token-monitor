@@ -38,11 +38,14 @@ struct RefreshPageDiagnostics: Codable, Equatable, Sendable {
             case .claude: hosts = ["claude.ai", "www.claude.ai"]
             case .chatGPT: hosts = ["chatgpt.com", "www.chatgpt.com", "auth.openai.com", "auth0.openai.com"]
             case .openCodeGo: hosts = ["opencode.ai", "www.opencode.ai"]
+            case .gemini: hosts = ["gemini.google.com"]
+            case .grok: hosts = ["grok.com"]
+            case .antigravity: hosts = []
             }
             let path = url.path.lowercased()
             if !hosts.contains(host) { page = .external }
             else if path.contains("/login") || path.contains("/auth") { page = .login }
-            else if path.hasSuffix("/settings/usage")
+            else if path.hasSuffix("/settings/usage") || extract.service.isUsageDashboard
                 || (extract.service == .claude && ClaudeUsageNavigation.isUsageURL(extract.url))
                 || (extract.service == .openCodeGo && path.hasSuffix("/go")) { page = .usage }
             else { page = .otherProviderPage }
@@ -62,7 +65,7 @@ struct RefreshPageDiagnostics: Codable, Equatable, Sendable {
             labels = [(.session, ["current session", "aktuelle sitzung", "sitzung"]),
                       (.weekly, ["all models", "alle modelle", "this week", "diese woche"]),
                       (.modelSpecific, ["fable", "fable this week", "fable diese woche", "sonnet only", "nur sonnet", "claude design"])]
-        case .chatGPT:
+        case .chatGPT, .gemini, .grok, .antigravity:
             labels = [(.session, ["5 hour usage limit", "5-hour usage limit", "5-hour limit", "5-stunden-nutzungslimit"]),
                       (.weekly, ["weekly usage limit", "weekly limit", "wöchentliches nutzungslimit", "wöchentliches limit"])]
         case .openCodeGo:

@@ -22,6 +22,9 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
     private var chatGPTReadinessTask: Task<Void, Never>?
     private var openCodeGoReadinessTask: Task<Void, Never>?
     private var didTryOpenCodeConsole = false
+    private var grokLocation: NSKeyValueObservation?
+    private var grokReadinessTask: Task<Void, Never>?
+    private var didReturnFromX = false
 
     var onAuthenticated: (@MainActor () -> Void)?
     var onAuthenticationDismissed: (@MainActor () -> Void)?
@@ -77,7 +80,7 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
 
         super.init(window: window)
 
-        if service == .chatGPT {
+        if service == .chatGPT || service.isUsageDashboard {
             configureStatusBanner()
             stackView.insertArrangedSubview(statusBanner, at: 0)
             statusBanner.isHidden = true
@@ -86,6 +89,12 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
         window.delegate = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        if service == .grok {
+            // X and Grok can both change routes without another document load.
+            grokLocation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.checkGrokLocation() }
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -97,7 +106,7 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
         chatGPTLoginNavigation = ChatGPTLoginNavigation()
         didTryOpenCodeConsole = false
         openCodeGoReadinessTask?.cancel()
-        showStatusBannerIfNeeded("Loading ChatGPT connection page...")
+        showStatusBannerIfNeeded(service.isUsageDashboard ? dashboardHint : "Loading ChatGPT connection page...")
         loadUsagePage(url: service == .chatGPT ? ChatGPTLoginNavigation.connectionURL : usageURL)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -110,6 +119,7 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
     ) {
         didNotifyAuthenticated = false
         authenticationReadInProgress = false
+        didReturnFromX = false
         chatGPTLoginNavigation = ChatGPTLoginNavigation()
         forcesGoogleAccountSelection = false
         didRewriteGoogleAuthorizationRequest = false
@@ -150,6 +160,14 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
             return
         }
 
+        if service == .grok {
+            checkGrokLocation()
+            return
+        }
+        if service.isUsageDashboard {
+            showStatusBannerIfNeeded(dashboardHint)
+            return
+        }
         finishLoadedPage(currentURL: currentURL)
     }
 
@@ -227,7 +245,7 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
         didNotifyAuthenticated = true
         forcesGoogleAccountSelection = false
         let callback = onAuthenticated
-        if callback != nil, service == .chatGPT || service == .openCodeGo { beginAuthenticationRead() }
+        if callback != nil, service == .chatGPT || service == .openCodeGo || service.isUsageDashboard { beginAuthenticationRead() }
         onAuthenticated = nil
         onAuthenticationDismissed = nil
         callback?()
@@ -235,6 +253,7 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
 
     private func invalidateReadinessChecks() {
         currentNavigationToken = UUID()
+        grokReadinessTask?.cancel()
         chatGPTReadinessTask?.cancel()
         openCodeGoReadinessTask?.cancel()
     }
@@ -471,18 +490,92 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
         ])
     }
 
+    private var dashboardHint: String {
+        service == .gemini ? "Sign in, open Settings > Usage limits, then click Read usage."
+            : "Sign in to Grok. Token Monitor will open Usage & Billing and read your weekly limit."
+    }
+
+    private func checkGrokLocation(manual: Bool = false) {
+        grokReadinessTask?.cancel()
+        guard onAuthenticated != nil, !didNotifyAuthenticated else { return }
+        let page = GrokUsagePage(webView.url)
+        let token = currentNavigationToken
+        if page != .dashboard {
+            readUsageButton.title = "Open Grok dashboard"
+            if manual {
+                didReturnFromX = true
+                loadUsagePage()
+                return
+            }
+            guard page == .timeline, !didReturnFromX else {
+                showStatusBannerIfNeeded(page == .timeline
+                    ? "X opened the feed again. Return to Grok and finish signing in there."
+                    : "Finish signing in to Grok. If you land on X, open the Grok dashboard.")
+                return
+            }
+            showStatusBannerIfNeeded("X opened the feed. Returning to Grok…")
+            grokReadinessTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let self, !Task.isCancelled, token == currentNavigationToken,
+                      GrokUsagePage(webView.url) == .timeline, !didReturnFromX else { return }
+                didReturnFromX = true
+                loadUsagePage()
+            }
+            return
+        }
+
+        readUsageButton.title = "Open Usage & Billing"
+        showStatusBannerIfNeeded("Checking the shared weekly limit in Grok…")
+        grokReadinessTask = Task { [weak self] in
+            for delay in [250, 500, 1000, 2000, 3000, 5000, 7000] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard let self, !Task.isCancelled, token == currentNavigationToken,
+                      GrokUsagePage(webView.url) == .dashboard, onAuthenticated != nil else { return }
+                let json = try? await evaluateJavaScript(extractionScript(for: .grok, navigate: true, retry: manual && delay == 250))
+                guard !Task.isCancelled, token == currentNavigationToken,
+                      GrokUsagePage(webView.url) == .dashboard, onAuthenticated != nil else { return }
+                if let json, let page = try? JSONDecoder().decode(ServicePageExtract.self, from: Data(json.utf8)),
+                   (try? DashboardUsageParser(service: .grok).parse(extract: page, now: .now)) != nil {
+                    notifyAuthenticated()
+                    window?.orderOut(nil)
+                    return
+                }
+            }
+            self?.showStatusBannerIfNeeded("No weekly limit found. Retry Usage & Billing or check your Grok workspace.")
+        }
+    }
+
     @objc private func readUsageAfterSignIn() {
+        if service == .grok {
+            checkGrokLocation(manual: true)
+            return
+        }
+        if service.isUsageDashboard {
+            let token = currentNavigationToken
+            Task {
+                guard let json = try? await evaluateJavaScript(extractionScript(for: service)),
+                      let page = try? JSONDecoder().decode(ServicePageExtract.self, from: Data(json.utf8)),
+                      (try? DashboardUsageParser(service: service).parse(extract: page, now: .now)) != nil,
+                      token == currentNavigationToken, window?.isVisible == true else {
+                    showStatusBannerIfNeeded("No readable quota yet. " + dashboardHint)
+                    return
+                }
+                notifyAuthenticated()
+                window?.orderOut(nil)
+            }
+            return
+        }
         showStatusBannerIfNeeded("Loading usage limits from your existing session...")
         loadUsagePage()
     }
 
     private func showStatusBannerIfNeeded(_ message: String) {
-        guard service == .chatGPT else {
+        guard service == .chatGPT || service.isUsageDashboard else {
             return
         }
 
         guard statusLabel.stringValue != message || statusBanner.isHidden else { return }
-        statusLabel.stringValue = message
+        statusLabel.stringValue = service.isUsageDashboard && message.contains("ChatGPT") ? dashboardHint : message
         statusBanner.isHidden = false
     }
 
@@ -546,6 +639,7 @@ final class ServiceLoginWindowController: NSWindowController, NSWindowDelegate, 
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         invalidateReadinessChecks()
+        if service == .grok { onAuthenticated = nil }
         forcesGoogleAccountSelection = false
         sender.orderOut(nil)
         unloadHiddenPageIfPossible()

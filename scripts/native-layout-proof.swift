@@ -37,13 +37,15 @@ private struct LayoutFixtureAccounts: AccountPersisting {
         precondition(!analytics.hasMeaningfulTopics)
         let logos = ServiceKind.allCases.compactMap { ProviderLogoView.image(for: $0) }
             + [ProviderLogoView.image(for: .openCodeGo, darkAppearance: true)].compactMap { $0 }
-        precondition(logos.count == 4)
+        precondition(logos.count == ServiceKind.allCases.count + 1)
         precondition(logos.allSatisfy { $0.representations.contains { $0 is NSPDFImageRep } })
         let window = NSWindow(contentRect: NSRect(x: 120, y: 60, width: 488, height: 180),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Token Monitor Native Layout QA"
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if !CommandLine.arguments.contains("--offscreen") {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         var records: [[String: Any]] = []
         let snapshots = fixtures()
         let scenarios: [(String, Int, PopoverScreen, Bool, Bool, CGFloat, Bool, MenuBarAccountArrangement)] = [
@@ -52,6 +54,10 @@ private struct LayoutFixtureAccounts: AccountPersisting {
             ("capacity-no-limits-light", 2, .dashboard, false, false, 900, false, .compact),
             ("capacity-no-limits-dark", 2, .dashboard, false, true, 900, false, .compact),
             ("capacity-details-light", 3, .dashboard, true, false, 900, false, .compact),
+            ("capacity-resets", 2, .dashboard, false, false, 900, false, .compact),
+            ("capacity-hidden", 2, .dashboard, false, false, 760, false, .compact),
+            ("capacity-empty", 2, .dashboard, false, true, 620, false, .compact),
+            ("settings-visibility", 2, .settings, false, false, 760, false, .compact),
             ("analysis-closed-light", 2, .analytics, false, false, 900, false, .compact),
             ("analysis-open-light", 2, .analytics, false, false, 900, true, .compact),
             ("settings-light", 3, .settings, false, false, 760, false, .compact),
@@ -65,12 +71,29 @@ private struct LayoutFixtureAccounts: AccountPersisting {
         ]
         for (name, count, screen, details, dark, maximum, expand, arrangement) in scenarios {
             UserDefaults.standard.set(count >= 3, forKey: "openCodeGoEnabled")
+            UserDefaults.standard.set(name == "capacity-hidden" ? "" : "1.0.57", forKey: "readWhatsNew")
+            let partlyHidden = name == "capacity-hidden" || name == "settings-visibility"
+            let hidden: [ServiceKind] = name == "capacity-empty" ? ServiceKind.allCases : (partlyHidden ? [.gemini, .grok] : [])
+            UserDefaults.standard.set(hidden.map { $0.dataStoreIdentifier.uuidString }, forKey: "hiddenAccountIDs")
             UserDefaults.standard.set(details, forKey: "showUsageDetails")
             UserDefaults.standard.set(false, forKey: "bankedResetRemindersEnabled")
             UserDefaults.standard.set(name == "settings-debug-light", forKey: "debugModeEnabled")
             for id in analytics.expandedGroupIDs { analytics.setExpanded(id, false) }
             if expand, let first = analytics.groups.first { analytics.setExpanded(first.id, true) }
             var scenarioSnapshots = snapshots
+            if name == "capacity-resets" || !hidden.isEmpty {
+                for service in [ServiceKind.gemini, .grok] {
+                    let extract = ServicePageExtract(service: service, pageTitle: "Usage", url: service.usageURL.absoluteString,
+                        bodyText: service == .grok ? "Weekly included usage\n1% used\nResets Dec 19, 2026 (UTC)" :
+                            "Weekly\n40% used\nResets Dec 16 at 3:20 PM", segments: [])
+                    scenarioSnapshots[service] = try DashboardUsageParser(service: service).parse(extract: extract, now: .now)
+                }
+                for service in [ServiceKind.claude, .chatGPT] {
+                    scenarioSnapshots[service]?.bankedResets = BankedResetInventory(capturedAt: .now, groups: [
+                        BankedResetGroup(title: "Weekly reset", expiresAt: Date().addingTimeInterval(86400), expiryText: "")
+                    ])
+                }
+            }
             if name.hasPrefix("capacity-no-limits") {
                 scenarioSnapshots[.claude] = ServiceSnapshot(service: .claude, capturedAt: .now,
                     pageTitle: "Usage", url: "https://claude.ai/settings/usage", metrics: [], quotaAvailability: .notReported)
@@ -79,6 +102,15 @@ private struct LayoutFixtureAccounts: AccountPersisting {
             try store.saveSnapshots(scenarioSnapshots)
             let model = AppModel(snapshotStore: store,
                                  accountStore: LayoutFixtureAccounts(count: count, snapshots: scenarioSnapshots), analytics: analytics)
+            if partlyHidden {
+                precondition(model.dashboardServices.map(\.service) == [.chatGPT, .claude])
+                precondition(model.providerSettingsServices(for: .grok).first?.snapshot != nil)
+                precondition(model.providerSettingsServices(for: .gemini).first?.snapshot != nil)
+            }
+            if name == "capacity-empty" {
+                precondition(model.dashboardServices.isEmpty && model.statusMenuAccounts.isEmpty)
+                precondition(model.lastRefreshText == "All accounts hidden")
+            }
             if name.hasPrefix("capacity-no-limits") {
                 precondition(!model.statusMenuAccounts.contains { $0.service == .claude })
             }
@@ -102,7 +134,7 @@ private struct LayoutFixtureAccounts: AccountPersisting {
                 for _ in 0..<200 where model.savingPerformanceReport { try await Task.sleep(for: .milliseconds(50)) }
                 precondition(!model.savingPerformanceReport)
                 let report = try String(contentsOf: model.diagnosticsDirectoryURL.appendingPathComponent("performance-report.txt"), encoding: .utf8)
-                precondition(report.contains("Token Monitor Performance Report") && report.contains("1.0.56 (65)"))
+                precondition(report.contains("Token Monitor Performance Report") && report.contains("1.0.57 (66)"))
                 precondition(model.performanceReportStatus.contains("Saved locally"))
             }
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

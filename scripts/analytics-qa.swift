@@ -64,7 +64,7 @@ private struct EmptyAccounts: AccountPersisting {
         let model = AppModel(snapshotStore: EmptySnapshots(), accountStore: EmptyAccounts(), analytics: analytics)
         model.showAnalyticsInPopover()
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(CommandLine.arguments.contains("--offscreen") ? .accessory : .regular)
         if CommandLine.arguments.contains("--proof") {
             guard let flag = CommandLine.arguments.firstIndex(of: "--proof"), CommandLine.arguments.count > flag + 1 else {
                 fatalError("--proof requires an output directory")

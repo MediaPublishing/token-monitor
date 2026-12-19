@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import OSLog
 import TokenMonitorCore
 import UserNotifications
 
@@ -8,6 +9,7 @@ import UserNotifications
 final class ResetReminderController: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     private static let enabledKey = "bankedResetRemindersEnabled"
     private static let scheduledKey = "bankedResetReminderSchedule"
+    private static let logger = Logger(subsystem: "com.mediapublishing.tokenmonitor", category: "ResetReminders")
     @Published private(set) var enabled = false
     @Published private(set) var statusText = "Notify 3 days before expiry."
     @Published private(set) var authorizationState: UNAuthorizationStatus = .notDetermined
@@ -41,6 +43,12 @@ final class ResetReminderController: NSObject, ObservableObject, UNUserNotificat
         Task {
             let status = await authorizationStatus()
             guard generation == authorizationGeneration, !requestingAuthorization else { return }
+            if requestedEnabled {
+                // Record permission state only, never a deadline, provider or account.
+                if status == .denied { Self.logger.notice("Reset reminders: notifications denied") }
+                else if status == .notDetermined { Self.logger.notice("Reset reminders: permission not requested") }
+                else if isAuthorized(status) { Self.logger.notice("Reset reminders: notifications allowed") }
+            }
             authorizationState = status
             enabled = requestedEnabled && isAuthorized(status)
             updateStatus()
@@ -192,7 +200,7 @@ final class ResetReminderController: NSObject, ObservableObject, UNUserNotificat
             content.title = reminder.count == 1 ? "A banked reset expires soon" : "\(reminder.count) banked resets expire soon"
             let date = DateFormatter()
             date.locale = Locale(identifier: "en_US_POSIX")
-            date.dateFormat = "MMM d, HH:mm"
+            date.dateFormat = "MMM d, HH:mm z"
             content.body = "\(inventories[accountID]?.name ?? "ChatGPT"): expires \(date.string(from: reminder.expiresAt)). Review your saved resets before they expire."
             content.userInfo = ["accountID": accountID.uuidString]
             content.sound = .default

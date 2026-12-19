@@ -55,9 +55,24 @@ struct ProjectAnalyticsTests {
     @Test func malformedNumbersAndUnsupportedRecordsDoNotInventUsage() throws {
         let log = try parse([meta(), count(true, cached: 0), count(1.5, cached: 0), count(-1, cached: 0)])
         #expect(log.usage.isEmpty)
+        #expect(log.omitted == 3)
         var parser = AnalyticsLogParser(provider: .codex, fallbackID: "x", since: since)
         parser.consume(Data("{\"token_count\":bad}".utf8))
         #expect(parser.finish().omitted == 1)
+    }
+
+    @Test func cumulativeBaselinesAreScopedToTheirOwnThread() throws {
+        let log = try parse([meta("first"), count(), meta("second"), count(200), meta("first"), count(140)])
+        #expect(log.usage.map(\.threadID) == ["codex:first", "codex:second", "codex:first"])
+        #expect(log.usage.map(\.tokens.total) == [120, 220, 40])
+        #expect(log.omitted == 0)
+    }
+
+    @Test func onlyInvalidUsageRecordsCountAsOmissions() throws {
+        let log = try parse([claude(output: -1), claude("old", timestamp: "2020-01-01T00:00:00Z"),
+                             ["type": "assistant", "message": ["id": "no-usage"]]], provider: .claudeCode)
+        #expect(log.usage.isEmpty)
+        #expect(log.omitted == 1)
     }
 
     @Test func claudeBlocksAndCopiedFilesCountMessageOnlyOnce() throws {

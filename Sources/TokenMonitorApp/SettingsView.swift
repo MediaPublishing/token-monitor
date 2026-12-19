@@ -2,6 +2,7 @@ import SwiftUI
 import TokenMonitorCore
 
 struct SettingsView: View {
+    @ObservedObject private var automation = ResetAutomation.shared
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var updates = AppUpdateController.shared
     @ObservedObject private var analytics: ProjectAnalyticsModel
@@ -15,7 +16,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 5 : 8) {
                 HStack(alignment: .top, spacing: 8) {
                     Text("Settings").font(.headline.weight(.semibold))
 
@@ -31,7 +32,7 @@ struct SettingsView: View {
                 }
 
                 providerSettingsCard.id("settings-providers")
-                Grid(horizontalSpacing: 10, verticalSpacing: 8) {
+                Grid(horizontalSpacing: 10, verticalSpacing: compact ? 6 : 8) {
                     GridRow(alignment: .top) {
                         appSettingsCard
                         statusMenuSettingsCard
@@ -69,15 +70,23 @@ struct SettingsView: View {
 
     private func settingsCard<Content: View>(
         _ title: String,
-        spacing: CGFloat = 6,
+        spacing: CGFloat = 4,
+        visibilityHeading: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
-            Text(title)
-                .font(.headline)
+            HStack {
+                Text(title).font(.headline)
+                if visibilityHeading {
+                    Spacer()
+                    Text("Show").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(width: 44)
+                }
+            }
             content()
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, compact ? 6 : 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -137,8 +146,8 @@ struct SettingsView: View {
     }
 
     private var providerSettingsCard: some View {
-        settingsCard("Providers", spacing: 4) {
-            ForEach([ServiceKind.chatGPT, .claude, .openCodeGo], id: \.self) { service in
+        settingsCard("Providers", spacing: compact ? 1 : 4, visibilityHeading: true) {
+            ForEach(Self.providerServices, id: \.self) { service in
                 ForEach(Array(model.providerSettingsServices(for: service).enumerated()), id: \.element.accountID) { index, status in
                     HStack(spacing: 8) {
                         ProviderLogoView(service: service)
@@ -150,12 +159,15 @@ struct SettingsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
-                        .help("\(service.displayName): \(status.accountName)")
+                        .help(providerHelp(for: status))
                         Text(providerStatusLabel(for: status))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(providerStatusColor(for: status))
-                            .frame(width: 88, alignment: .trailing)
+                            .lineLimit(1)
+                            .frame(width: 116, alignment: .trailing)
                         let selectedAccounts = model.menuBarAccounts(for: service)
+                        let available = model.canShowInDashboard(status)
+                        let visible = available && model.isAccountVisible(status.accountID)
                         let selected = selectedAccounts.contains(where: { $0.id == status.accountID })
                         Button {
                             if selected { model.hideMenuBarAccount(status.accountID, for: service) }
@@ -167,30 +179,35 @@ struct SettingsView: View {
                         }
                             .buttonStyle(.plain)
                             .frame(width: 18)
+                            .disabled(!visible)
                             .accessibilityLabel("\(selected ? "Hide" : "Show") \(status.accountName) \(selected ? "from" : "in") menu bar")
-                            .help(model.menuBarPositionDescription(for: status.accountID) + ". Click to show or hide; the account stays connected.")
+                            .help(visible ? model.menuBarPositionDescription(for: status.accountID) + ". Click to show or hide; the account stays connected." : "Show the account in the overview first.")
                         Menu {
                             Button("Connect / Reconnect") { model.openLogin(accountID: status.accountID) }
+                            BalanceMenu(notifier: model.balanceAlerts, id: status.accountID,
+                                        openSettings: model.resetReminders.openNotificationSettings)
                             Button("Rename...") {
                                 draftAccountName = status.accountName
                                 renamingAccountID = status.accountID
                             }
-                            if model.menuBarAccountID(for: service) != status.accountID {
+                            if visible && model.menuBarAccountID(for: service) != status.accountID {
                                 Button(selected ? "Show first for \(service.displayName)" : "Show in menu bar") {
                                     model.setMenuBarAccount(status.accountID, for: service)
                                 }
                             }
-                            if !selected {
+                            if visible && !selected {
                                 Button("Add to menu bar") {
                                     model.showMenuBarAccountAlongside(status.accountID, for: service)
                                 }
                                 .help("One bar per selected account. Up to six visible; additional accounts appear as +N.")
-                            } else {
+                            } else if visible {
                                 Button("Hide from menu bar") { model.hideMenuBarAccount(status.accountID, for: service) }
                             }
                             Divider()
-                            Button("Switch account...") {
-                                model.openLogin(accountID: status.accountID, replacingExistingSession: true)
+                            if !service.readsLocalCommand {
+                                Button("Switch account...") {
+                                    model.openLogin(accountID: status.accountID, replacingExistingSession: true)
+                                }
                             }
                             Button("Disconnect", role: .destructive) {
                                 model.disconnect(accountID: status.accountID)
@@ -206,7 +223,8 @@ struct SettingsView: View {
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .frame(width: 22)
-                        if index == 0 {
+                        // agy has one sign-in, so Antigravity has no additional accounts.
+                        if index == 0 && !service.readsLocalCommand {
                             Button { model.addAccount(for: service) } label: {
                                 Image(systemName: "plus").frame(width: 22, height: 24)
                             }
@@ -216,8 +234,18 @@ struct SettingsView: View {
                         } else {
                             Color.clear.frame(width: 22, height: 24)
                         }
+                        Toggle("Show \(status.accountName) in overview", isOn: Binding(
+                            get: { available && model.isAccountVisible(status.accountID) },
+                            set: { model.setAccountVisible(status.accountID, $0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .frame(width: 44)
+                        .disabled(!available)
+                        .help(available ? "Show in the overview and restore menu bar selection. Refresh, reminders and automatic resets continue while hidden." : "Connect this account to show its limits.")
                     }
-                    .frame(minHeight: 28)
+                    .frame(minHeight: compact ? 24 : 28)
                 }
                 if service != .openCodeGo {
                     Divider()
@@ -226,8 +254,17 @@ struct SettingsView: View {
         }
     }
 
+    private static var providerServices: [ServiceKind] {
+        #if MAS_BUILD
+        // The sandboxed build cannot run the agy command line tool.
+        [.chatGPT, .claude, .gemini, .grok, .openCodeGo]
+        #else
+        [.chatGPT, .claude, .gemini, .grok, .antigravity, .openCodeGo]
+        #endif
+    }
+
     private var statusMenuSettingsCard: some View {
-        settingsCard("Status menu", spacing: 6) {
+        settingsCard("Status menu") {
             settingsToggle(
                 "Use colored status bars",
                 description: "",
@@ -288,6 +325,13 @@ struct SettingsView: View {
 
             Divider()
             ResetReminderSettingsView(reminders: model.resetReminders)
+            Divider()
+            settingsToggle(
+                "Auto-use free resets",
+                description: "5 min before expiry. Uses a reset permanently.",
+                isOn: Binding(get: { automation.enabled }, set: model.setAutomaticResets)
+            )
+            .help("Only eligible free ChatGPT and Claude resets with a known deadline. No purchases.")
         }
     }
 
@@ -301,7 +345,7 @@ struct SettingsView: View {
             versionLabel
         }
         #else
-        settingsCard("Updates", spacing: 6) {
+        settingsCard("Updates") {
             settingsToggle(
                 "Automatically check for updates",
                 description: "Check hourly.",
@@ -339,10 +383,14 @@ struct SettingsView: View {
     private var versionLabel: some View {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        return Text(build.map { "Version \(version) (\($0))" } ?? "Version \(version)")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
+        return HStack {
+            Text(build.map { "Version \(version) (\($0))" } ?? "Version \(version)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Spacer()
+            WhatsNewButton().buttonStyle(.link).font(.caption)
+        }
     }
 
     private var debuggingSettingsCard: some View {
@@ -477,18 +525,28 @@ struct SettingsView: View {
         )
     }
 
+    private func providerHelp(for status: ServiceStatus) -> String {
+        // A local reader has no account name worth showing; its last result explains more.
+        let detail = status.service.readsLocalCommand ? model.stateDescription(for: status) : status.accountName
+        return "\(status.service.displayName): \(detail)"
+    }
+
     private func providerStatusLabel(for status: ServiceStatus) -> String {
+        if status.monitoring.loginRequired { return "Needs login" }
+        if status.service.isOptInProvider && status.snapshot == nil { return "Not connected" }
         if status.service == .openCodeGo && !model.openCodeGoEnabled {
             return "Not connected"
         }
-        return connectionLabel(for: status.connectionStatus)
+        return status.capacityNotice?.label ?? connectionLabel(for: status.connectionStatus)
     }
 
     private func providerStatusColor(for status: ServiceStatus) -> Color {
+        if status.monitoring.loginRequired { return .orange }
+        if status.service.isOptInProvider && status.snapshot == nil { return .secondary }
         if status.service == .openCodeGo && !model.openCodeGoEnabled {
             return .secondary
         }
-        return connectionColor(for: status.connectionStatus)
+        return status.capacityNotice?.displayColor ?? connectionColor(for: status.connectionStatus)
     }
 
     private func connectionLabel(for status: ServiceConnectionStatus) -> String {

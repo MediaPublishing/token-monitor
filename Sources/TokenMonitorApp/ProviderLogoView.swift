@@ -14,11 +14,19 @@ struct ProviderLogoView: View {
         case .chatGPT: name = "openai"
         case .claude: name = "claude"
         case .openCodeGo: name = darkAppearance ? "opencode-dark" : "opencode"
+        case .gemini: name = "gemini-color"
+        case .grok: name = "grok"
+        case .antigravity:
+            // No bundled mark: a neutral system symbol that follows the system appearance.
+            if let cached = images["antigravity"] { return cached }
+            let symbol = NSImage(systemSymbolName: "arrow.up.circle", accessibilityDescription: service.displayName)
+            images["antigravity"] = symbol
+            return symbol
         }
         if let cached = images[name] { return cached }
         guard let url = Bundle.main.url(forResource: name, withExtension: "pdf", subdirectory: "ProviderLogos"),
               let image = NSImage(contentsOf: url) else { return nil }
-        image.isTemplate = service == .chatGPT
+        image.isTemplate = service == .chatGPT || service == .grok
         images[name] = image
         return image
     }
