@@ -38,11 +38,10 @@ final class BalanceNotifier: ObservableObject {
             return
         }
         Task {
-            let center = UNUserNotificationCenter.current()
             // Older SDKs isolate UNNotificationSettings to the callback.
             // Only the permission decision needs to cross back to the main actor.
             let allowed: Bool = await withCheckedContinuation { continuation in
-                center.getNotificationSettings { settings in
+                UNUserNotificationCenter.current().getNotificationSettings { settings in
                     let status = settings.authorizationStatus
                     continuation.resume(returning: status == .authorized || status == .provisional)
                 }
@@ -56,7 +55,9 @@ final class BalanceNotifier: ObservableObject {
             content.title = snapshot.service.displayName + " · Low capacity"
             content.body = warnings.joined(separator: ", ") + " remaining"
             do {
-                try await center.add(UNNotificationRequest(identifier: "low." + id.uuidString, content: content, trigger: nil))
+                try await UNUserNotificationCenter.current().add(
+                    UNNotificationRequest(identifier: "low." + id.uuidString, content: content, trigger: nil)
+                )
                 if limits[id.uuidString] == threshold {
                     UserDefaults.standard.set(Array(state.notified), forKey: key)
                 }
