@@ -547,9 +547,9 @@ public struct ServiceStatus: Equatable, Sendable {
     // Call only for enabled providers. A missing snapshot does not imply that
     // an opted-in OpenCode provider has lost its persistent browser session.
     public func shouldSkipAutomaticRefresh(trigger: RefreshTrigger) -> Bool {
+        if case .refreshing(trigger: .login) = refreshState { return trigger != .login }
         switch trigger {
         case .launch, .background:
-            if case .refreshing(trigger: .login) = refreshState { return true }
             if trigger == .launch && service == .openCodeGo {
                 return false
             }

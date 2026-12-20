@@ -66,14 +66,19 @@ public final class FileAccountStore: AccountPersisting, @unchecked Sendable {
 public enum AccountMigration {
     public static func restoring(_ saved: [MonitoredAccount], legacySnapshots: [ServiceKind: ServiceSnapshot]) -> [MonitoredAccount] {
         var result = ServiceKind.allCases.map { service -> MonitoredAccount in
-            var account = saved.first(where: { $0.id == service.dataStoreIdentifier && $0.service == service })
-                ?? .primary(for: service)
-            account.snapshot = legacySnapshots[service] ?? account.snapshot
-            return account
+            let stored = saved.first { $0.id == service.dataStoreIdentifier && $0.service == service }
+            // A stored nil is an explicit disconnect. Import the old archive
+            // only for accounts which have not migrated yet.
+            let snapshot = stored == nil ? legacySnapshots[service] : stored?.snapshot
+            return MonitoredAccount(id: service.dataStoreIdentifier, service: service,
+                                    name: stored?.name ?? service.displayName, isPrimary: true,
+                                    snapshot: snapshot?.service == service ? snapshot : nil)
         }
         var seen = Set(result.map(\.id))
         for account in saved where !account.isPrimary && !seen.contains(account.id) {
-            result.append(account)
+            var restored = account
+            if restored.snapshot?.service != restored.service { restored.snapshot = nil }
+            result.append(restored)
             seen.insert(account.id)
         }
         return result

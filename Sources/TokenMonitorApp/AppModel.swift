@@ -228,14 +228,24 @@ final class AppModel: ObservableObject {
         if !enabled, popoverScreen == .analytics { popoverScreen = .dashboard }
     }
 
+    var manualRefreshTargets: [ServiceStatus] {
+        let candidates = popoverScreen == .dashboard
+            ? dashboardServices
+            : enabledAccounts.compactMap { dashboardState.account($0.id) }
+        return candidates.filter(\.canRefreshFromToolbar)
+    }
+
     func refreshAll(trigger: RefreshTrigger) {
+        if trigger == .manual {
+            for status in manualRefreshTargets { refresh(status.accountID, trigger: .manual) }
+            return
+        }
         for account in enabledAccounts {
             let status = dashboardState.account(account.id)
             if trigger == .background {
                 if let deadline = status?.monitoring.retryAfter, deadline > Date() { continue }
                 if let last = status?.lastSuccessfulRefresh, Date().timeIntervalSince(last) < 240 { continue }
             }
-            if trigger == .manual && !isAccountVisible(account.id) && popoverScreen == .dashboard { continue }
             refresh(account.id, trigger: trigger)
         }
     }
@@ -301,14 +311,12 @@ final class AppModel: ObservableObject {
             return
         }
 
+        // Interactive login owns the browser until its authenticated callback.
+        if shouldSkipAutomaticRefresh(for: accountID, trigger: trigger) { return }
         if refreshTasks[accountID] != nil {
             if force {
                 pendingForcedRefreshes[accountID] = trigger
             }
-            return
-        }
-
-        if shouldSkipAutomaticRefresh(for: accountID, trigger: trigger) {
             return
         }
 
@@ -331,6 +339,9 @@ final class AppModel: ObservableObject {
             do {
                 let snapshot = try await sessionCoordinator.refresh(accountID: accountID)
                 try Task.checkCancellation()
+                guard snapshot.service == service else {
+                    throw UsageParseError.unsupportedLayout("Unexpected provider data")
+                }
                 await MainActor.run {
                     DashboardReducer.reduce(
                         &self.dashboardState,
@@ -379,11 +390,12 @@ final class AppModel: ObservableObject {
         if service == .openCodeGo && !openCodeGoEnabled {
             setOpenCodeGoEnabledWithoutRefreshing(true)
         }
+        pendingForcedRefreshes[accountID] = nil
+        refreshTasks[accountID]?.cancel()
         sessionCoordinator.cancelRefresh(accountID: accountID)
 
         if replacingExistingSession {
             balanceAlerts.clear(accountID)
-            refreshTasks[accountID]?.cancel()
             resetChecks.removeValue(forKey: accountID)?.invalidate()
             if service.supportsResetGrants { resetReminders.disconnect(accountID: accountID) }
             DashboardReducer.reduce(

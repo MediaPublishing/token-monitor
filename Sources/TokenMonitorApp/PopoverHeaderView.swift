@@ -25,7 +25,7 @@ struct PopoverHeaderView: View {
                 .padding(.horizontal, 8)
             } else if seen != WhatsNewButton.version && model.popoverScreen == .dashboard {
                 HStack {
-                    Text("New: ChatGPT refresh recovery").font(.caption)
+                    Text("New: Upcoming quota resets").font(.caption)
                     Spacer()
                     WhatsNewButton()
                     Button { seen = WhatsNewButton.version } label: {
@@ -62,9 +62,10 @@ struct PopoverHeaderView: View {
                 if model.popoverScreen == .analytics { analytics.refresh() }
                 else { model.refreshAll(trigger: .manual) }
             })
-            .opacity(headerIsRefreshing ? 0.5 : 1.0)
-            .disabled(headerIsRefreshing)
-            .help(model.popoverScreen == .analytics ? "Refresh local analysis" : "Refresh visible accounts")
+            .opacity(headerRefreshDisabled ? 0.5 : 1.0)
+            .disabled(headerRefreshDisabled)
+            .help(refreshLabel)
+            .accessibilityLabel(refreshLabel)
 
             headerButton(
                 systemImage: "chart.bar.xaxis",
@@ -104,8 +105,16 @@ struct PopoverHeaderView: View {
         }
     }
 
-    private var headerIsRefreshing: Bool {
-        model.popoverScreen == .analytics ? analytics.refreshing : model.isRefreshing
+    private var refreshLabel: String {
+        switch model.popoverScreen {
+        case .analytics: "Refresh local analysis"
+        case .dashboard: "Refresh visible accounts that are ready"
+        case .settings: "Refresh enabled accounts that are ready"
+        }
+    }
+
+    private var headerRefreshDisabled: Bool {
+        model.popoverScreen == .analytics ? analytics.refreshing : model.manualRefreshTargets.isEmpty
     }
 
     private func headerButton(

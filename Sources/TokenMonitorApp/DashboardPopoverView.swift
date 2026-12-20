@@ -15,6 +15,9 @@ struct DashboardPopoverView: View {
                 }
                 .padding(8)
             }
+            if model.isPopoverVisible && !services.isEmpty {
+                UpcomingRefillsView(services: services)
+            }
             ForEach(services, id: \.accountID) { status in
                 ServiceSectionView(status: status)
                     .id(status.accountID.uuidString)
@@ -65,6 +68,7 @@ struct ServiceSectionView: View {
                     .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.bordered)
+                .disabled(isRefreshing)
                 .clipShape(Circle())
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status.needsLogin ? "Connect \(status.accountName)" : "Refresh \(status.accountName)")
@@ -149,7 +153,7 @@ struct ServiceSectionView: View {
         if status.needsLogin {
             model.openLogin(accountID: status.accountID)
         } else {
-            model.refresh(status.accountID, trigger: .manual, force: true)
+            model.refresh(status.accountID, trigger: .manual)
         }
     }
 

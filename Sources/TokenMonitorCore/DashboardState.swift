@@ -80,6 +80,10 @@ public enum DashboardReducer {
             state.services[index].refreshState = .refreshing(trigger: trigger)
 
         case let .refreshSucceeded(snapshot):
+            guard snapshot.service == state.services[index].service else {
+                reduce(&state, event: .account(accountID, .refreshFailed(message: "Unexpected provider data")), now: now)
+                return
+            }
             state.services[index].monitoring.record(snapshot)
             var updated = snapshot
             if snapshot.service.supportsResetGrants, updated.bankedResets == nil {

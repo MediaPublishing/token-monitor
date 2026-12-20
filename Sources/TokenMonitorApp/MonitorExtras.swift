@@ -140,17 +140,16 @@ struct StatusLink: View {
 struct WhatsNewButton: View {
     @State private var expanded = false
     @AppStorage("readWhatsNew") private var seen = ""
-    static let version = "1.0.58"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.59"
     var body: some View {
         Button("What’s new?") { expanded = true }
             .controlSize(.small)
             .popover(isPresented: $expanded, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("What’s new in \(Self.version)").font(.headline)
-                    Label("Connect Gemini or Grok Bot. Switch Show off to hide an account without signing out.", systemImage: "eye")
-                    Label("Choose Providers → … → Alert at remaining for each account. Forecasts appear when usage may outpace a reset.", systemImage: "bell")
-                    Label("If ChatGPT usage stalls, the app retries once without signing you out. Stale readings stay grey until a new value arrives.", systemImage: "arrow.clockwise")
-                    Label("Free resets: optional automatic use in the last five minutes before a verified expiry. Off by default.", systemImage: "clock")
+                    Label("Expand Upcoming resets to compare visible accounts in local time. ≈ marks a countdown estimate.", systemImage: "clock")
+                    Label("Refresh other accounts while one is still loading or signing in.", systemImage: "arrow.clockwise")
+                    Label("Disconnected accounts stay disconnected when the app restores older usage data.", systemImage: "person.crop.circle")
                     HStack {
                         Spacer()
                         Button("Done") { expanded = false }
