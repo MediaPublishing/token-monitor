@@ -5,12 +5,12 @@
 **Token Monitor** ist ein nativer macOS-Menüleisten-Begleiter für Claude, ChatGPT/Codex Gemini, Grok Bot und optional OpenCode Go: provider-spezifische Limits, getrennte Sessions und Hintergrund-Refresh in einer schlanken Desktop-App.
 
 <p>
-  <a href="https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.58/TokenMonitor-macOS.dmg">
+  <a href="https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.59/TokenMonitor-macOS.dmg">
     <img alt="Download" src="https://img.shields.io/badge/Download-DMG-0A7CFF?style=for-the-badge&logo=apple&logoColor=white">
   </a>
 </p>
 
-> **Repository status / Repository-Status:** Public preview. Current preview release: `v1.0.58` (build 67).
+> **Repository status / Repository-Status:** Public preview. Current preview release: `v1.0.59` (build 68).
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)
 ![Swift 6+](https://img.shields.io/badge/Swift-6%2B-orange)
@@ -91,12 +91,12 @@ Normal users should install from the GitHub Release DMG:
 Current preview release download:
 
 ```text
-https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.58/TokenMonitor-macOS.dmg
+https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.59/TokenMonitor-macOS.dmg
 ```
 
 #### Gatekeeper: If macOS says "TokenMonitor.app" Not Opened
 
-Version 1.0.58 is Developer ID signed and notarized by Apple. Open it normally after moving it to Applications. The following instructions apply only to older, unsigned preview builds, not the current download.
+Version 1.0.59 is Developer ID signed and notarized by Apple. Open it normally after moving it to Applications. The following instructions apply only to older, unsigned preview builds, not the current download.
 
 1. Click **Done**, not **Move to Trash**.
 2. Open **System Settings > Privacy & Security**.
@@ -128,7 +128,7 @@ Automatic update checks are off by default from version `1.0.22` through public 
 
 **Version 1.0.48 (57):** A timeout or stopped WebKit content process recreates only the failed background usage reader, keeping the same account storage and sign-in. The next refresh can recover without restarting the app. Usage is read when the document is available, even if an unrelated resource never finishes. Canceled reads cannot complete a later refresh with pre-reset values. Existing numbers remain marked Stale until fresh provider data is read; quotas are never reset based on the clock.
 
-**Version 1.0.58 (67):** [What’s new](docs/release-1.0.58.md) · ChatGPT reads visible limits and retries a stalled usage page once without clearing sign-in.
+**Version 1.0.59 (68):** [What’s new](docs/release-1.0.59.md) · A slow ChatGPT page has more time to render. The header indicates pending refreshes.
 
 **Version 1.0.56 (65):** If Claude's page cannot be read, a bounded read-only fallback requests structured usage within the same isolated account session. Actual limits remain separate. An explicit successful response with no quota windows clears old bars and shows **No usage limits reported**, without inferring a plan or unlimited usage. Access errors, malformed replies and ambiguous workspaces remain errors. Diagnostics add only fixed request outcomes/stages/status codes, never API bodies, quota values, IDs or credentials. This improves recovery without requiring raw user data; confirmation on affected remote accounts remains outstanding.
 
@@ -249,12 +249,12 @@ Normale Nutzer sollten über das GitHub-Release-DMG installieren:
 Aktueller Preview-Release-Download:
 
 ```text
-https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.58/TokenMonitor-macOS.dmg
+https://github.com/MediaPublishing/token-monitor/releases/download/v1.0.59/TokenMonitor-macOS.dmg
 ```
 
 #### Gatekeeper: Wenn macOS "TokenMonitor.app" nicht öffnet
 
-Version 1.0.58 ist mit Developer ID signiert und von Apple notarisiert. Nach dem Verschieben nach Applications normal öffnen. Die folgende Anleitung gilt ausschließlich für ältere, unsignierte Preview-Builds, nicht für den aktuellen Download.
+Version 1.0.59 ist mit Developer ID signiert und von Apple notarisiert. Nach dem Verschieben nach Applications normal öffnen. Die folgende Anleitung gilt ausschließlich für ältere, unsignierte Preview-Builds, nicht für den aktuellen Download.
 
 1. **Fertig** klicken, nicht **In den Papierkorb legen**.
 2. **Systemeinstellungen > Datenschutz & Sicherheit** öffnen.
@@ -286,7 +286,7 @@ Automatische Update-Prüfungen sind ab Version `1.0.22` standardmäßig aus, bis
 
 **Version 1.0.48 (57):** Nach einem Timeout oder beendeten WebKit-Prozess erstellt die App nur die betroffene Hintergrund-Leseansicht neu. Kontospeicher und Anmeldung bleiben erhalten. Der nächste Refresh kann ohne App-Neustart wieder Daten lesen, auch wenn ein unwichtiges Bildelement weiter hängt. Abgebrochene Lesevorgänge können keine alten Werte in einen späteren Refresh übernehmen. Bis zu echten neuen Provider-Werten bleiben alte Zahlen als Stale gekennzeichnet; allein die Uhrzeit setzt kein Limit zurück.
 
-**[Was ist neu in 1.0.58?](docs/release-1.0.58.md)** Die App liest sichtbare ChatGPT-Limits aus und lädt eine hängende Nutzungsseite einmal neu. Die Anmeldung bleibt erhalten.
+**[Was ist neu in 1.0.59?](docs/release-1.0.59.md)** Die ChatGPT-Seite hat mehr Zeit zum Laden. Die Kopfzeile zeigt, welcher Abruf noch läuft.
 
 #### Optionales OpenCode Go
 

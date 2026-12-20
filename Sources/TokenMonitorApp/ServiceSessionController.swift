@@ -117,7 +117,11 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     }
 
     private func loadBackgroundUsage() {
-        let request = URLRequest(url: refreshURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60)
+        // ChatGPT fetches limits after loading its shell. Respect the site's
+        // cache headers for that first navigation, but force a clean retry.
+        let policy: URLRequest.CachePolicy = service == .chatGPT && !didRetryChatGPTUsage
+            ? .useProtocolCachePolicy : .reloadIgnoringLocalAndRemoteCacheData
+        let request = URLRequest(url: refreshURL, cachePolicy: policy, timeoutInterval: 60)
         activeNavigation = backgroundWebView.load(request)
     }
 
@@ -334,8 +338,49 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
         handleNavigationError(error)
     }
 
+    // didCommit can belong to the redirect, well before ChatGPT renders
+    // settings. Don't spend the parser's retries on the empty document.
+    private func waitForChatGPTContent(loadToken: UUID) async throws {
+        let started = ContinuousClock.now
+        let readiness = #"""
+        (() => {
+          const text = document.body?.innerText.trim();
+          if (!text) return "waiting";
+          if (location.origin !== "https://chatgpt.com") return "ready";
+          if (/log in|sign in|anmelden|verify you|%|credits remaining|guthaben/i.test(text)) return "ready";
+          return document.readyState === "complete" && /limit/i.test(text) ? "ready" : "waiting";
+        })()
+        """#
+        try await Task.sleep(for: .milliseconds(300))
+        while started.duration(to: .now) < .seconds(55) {
+            try Task.checkCancellation()
+            guard currentLoadToken == loadToken, pendingContinuation != nil else { throw CancellationError() }
+            if !backgroundWebView.isLoading && started.duration(to: .now) >= .seconds(32) { return }
+            // Navigation may discard the old JavaScript context during this read.
+            if (try? await backgroundWebView.tm_evaluateJavaScript(readiness)) == "ready" { return }
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
+
     private func extractSnapshot(loadToken: UUID) async {
-        let delays: [UInt64] = [500_000_000, 1_500_000_000, 3_000_000_000, 6_000_000_000, 10_000_000_000]
+        let delays: [UInt64]
+        if service == .chatGPT {
+            let started = ContinuousClock.now
+            do { try await waitForChatGPTContent(loadToken: loadToken) }
+            catch { return }
+            // A visible heading or credit balance may still be a placeholder.
+            // Allow at least 26s from commit and 11s from first content, not
+            // their sum. The single overall timeout covers both documents.
+            var schedule: [UInt64] = [0, 600_000_000, 1_400_000_000, 2_000_000_000, 3_000_000_000, 4_000_000_000]
+            var window = started.duration(to: .now) + .seconds(11)
+            while window < .seconds(26) {
+                schedule.append(3_000_000_000)
+                window += .seconds(3)
+            }
+            delays = schedule
+        } else {
+            delays = [500_000_000, 1_500_000_000, 3_000_000_000, 6_000_000_000, 10_000_000_000]
+        }
         var latestExtract: ServicePageExtract?
 
         for (index, delay) in delays.enumerated() {
@@ -394,7 +439,8 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                     try parser.parse(extract: extract, now: Date())
                 }
                 if service.supportsResetGrants, snapshot.bankedResets == nil,
-                   BankedResetParser.isLoading(extract), index < delays.count - 1 {
+                   BankedResetParser.isLoading(extract), index < delays.count - 1,
+                   service != .chatGPT || index < 5 {
                     continue
                 }
                 await checkReset(snapshot)

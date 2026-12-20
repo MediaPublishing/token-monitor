@@ -38,9 +38,11 @@ import WebKit
 @MainActor final class ChatGPTFixtureView: WKWebView {
     var html = ""
     var requests: [URL] = []
+    var policies: [URLRequest.CachePolicy] = []
     override func load(_ request: URLRequest) -> WKNavigation? {
         guard let url = request.url else { return nil }
         requests.append(url)
+        policies.append(request.cachePolicy)
         return loadHTMLString("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">" + html,
                               baseURL: URL(string: "https://chatgpt.com/settings/usage"))
     }
@@ -260,9 +262,34 @@ import WebKit
               && first?.metrics.first?.subtitle == "Resets in 6d 7h", "ChatGPT recovers a weekly-only dialog after a stuck page")
         check(views.count == 2 && views.allSatisfy { $0.requests.count == 1 && $0.configuration.websiteDataStore === store },
               "ChatGPT retries once with a fresh view and the identical account store")
+        check(views.flatMap(\.policies) == [.useProtocolCachePolicy, .reloadIgnoringLocalAndRemoteCacheData],
+              "ChatGPT respects HTTP caching on the initial navigation and forces revalidation on recovery")
         views.last?.html = "<main hidden><div>Weekly limit<br>100% left</div></main>" + weekly
         let next = try? await controller.refresh()
         check(next?.statusMenuTotalScore == 0.37 && views.count == 2, "manual ChatGPT refresh ignores hidden old limits without retrying")
+        check(views.last?.policies.last == .useProtocolCachePolicy, "the next manual refresh starts with normal HTTP caching")
+        let slowView = views.last!
+        let previousLoads = slowView.requests.count
+        slowView.html = "<title>Usage</title><body></body>"
+        let delayed = Task { try await controller.refresh() }
+        try await Task.sleep(for: .seconds(23))
+        _ = try await slowView.evaluateJavaScript("document.body.innerHTML = '<h2>Weekly limit</h2><p>62% left</p>'")
+        let slowResult = try? await delayed.value
+        check(slowResult?.statusMenuTotalScore == 0.62 && views.count == 2 && slowView.requests.count == previousLoads + 1,
+              "ChatGPT reads a document rendered after 23 seconds without discarding it or reloading")
+        slowView.html = partial
+        let incomplete = Task { try await controller.refresh() }
+        try await Task.sleep(for: .seconds(15))
+        _ = try await slowView.evaluateJavaScript("document.body.innerHTML = '<h2>Weekly limit</h2><p>58% left</p>'")
+        let filled = try? await incomplete.value
+        check(filled?.statusMenuTotalScore == 0.58 && views.count == 2 && slowView.requests.count == previousLoads + 2,
+              "ChatGPT waits for a 15-second placeholder even alongside unrelated percentages and credits")
+        slowView.html = "<title>Usage</title><body></body>"
+        let cancelled = Task { try await controller.refresh() }
+        try await Task.sleep(for: .milliseconds(500))
+        controller.cancelRefresh()
+        do { _ = try await cancelled.value; check(false, "cancelled readiness returned data") }
+        catch is CancellationError { check(views.count == 2, "cancelling ChatGPT readiness stops the pending read") }
         let beforeLogin = views.count
         views.last?.html = "<h1>Log in</h1>"
         do { _ = try await controller.refresh(); check(false, "ChatGPT needs login") }

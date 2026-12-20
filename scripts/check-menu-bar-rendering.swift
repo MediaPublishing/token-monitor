@@ -40,7 +40,20 @@ private struct ProofAccounts: AccountPersisting {
         var retry = low
         retry.refreshState = .refreshing(trigger: .manual)
         precondition(retry.capacityNotice == nil)
+        precondition(model.lastRefreshText(for: [empty, retry]) == "Updating ChatGPT…")
+        let lastReading = "Last reading: \(now.formatted(date: .abbreviated, time: .shortened))"
+        precondition(model.stateDescription(for: retry) == lastReading)
+        var reconnect = retry
+        reconnect.refreshState = .refreshing(trigger: .login)
+        precondition(model.stateDescription(for: reconnect) == lastReading)
+        reconnect.snapshot = nil
+        precondition(model.stateDescription(for: reconnect) == "Waiting for sign-in…")
+        var loading = unknown
+        loading.refreshState = .refreshing(trigger: .background)
+        precondition(model.lastRefreshText(for: [loading, retry]) == "Updating 2 accounts…")
+        precondition(model.lastRefreshText(for: [empty, low]).hasPrefix("Last updated "))
         retry.refreshState = .stale(lastSuccess: now, message: "Retry")
+        precondition(model.lastRefreshText(for: [empty, retry]) == "1 account out of date")
         precondition(retry.capacityNotice == nil)
 
         var state = DashboardState(services: [low, normal])
@@ -54,7 +67,7 @@ private struct ProofAccounts: AccountPersisting {
         }
         precondition(state.service(.openCodeGo).needsLogin)
         precondition(state.service(.chatGPT).monitoring.warning(at: now) != nil)
-        let rows = [state.service(.chatGPT), state.service(.openCodeGo), empty, low, unknown, normal, cached]
+        let rows = [state.service(.chatGPT), state.service(.openCodeGo), empty, low, unknown, normal, cached, loading]
         for (name, width, dark) in [("light", 488.0, false), ("dark", 400.0, true)] {
             let content = VStack(spacing: 0) {
                 ForEach(rows.indices, id: \.self) { index in

@@ -157,6 +157,7 @@ struct WhatsNewButton: View {
                     Text("What’s new in \(Self.version)").font(.headline)
                     Label("Expand Upcoming resets to compare visible accounts in local time. ≈ marks a countdown estimate.", systemImage: "clock")
                     Label("Refresh other accounts while one is still loading or signing in.", systemImage: "arrow.clockwise")
+                    Label("ChatGPT has more time to load. Grey readings show when they were saved.", systemImage: "hourglass")
                     Label("Disconnected accounts stay disconnected when the app restores older usage data.", systemImage: "person.crop.circle")
                     HStack {
                         Spacer()

@@ -787,15 +787,26 @@ final class AppModel: ObservableObject {
         case let .failed(message):
             return message
         case let .refreshing(trigger):
-            return "Refreshing from \(trigger.rawValue)…"
+            guard let date = status.lastSuccessfulRefresh else {
+                return trigger == .login ? "Waiting for sign-in…" : "Reading usage…"
+            }
+            return "Last reading: \(date.formatted(date: .abbreviated, time: .shortened))"
         case .idle:
             return "Waiting for first refresh"
         }
     }
 
     var lastRefreshText: String {
-        let visible = dashboardServices
+        lastRefreshText(for: dashboardServices)
+    }
+
+    func lastRefreshText(for visible: [ServiceStatus]) -> String {
         guard !visible.isEmpty else { return "All accounts hidden" }
+        let pending = visible.filter { $0.connectionStatus == .refreshing }
+        if let only = pending.first, pending.count == 1 {
+            return "Updating \(only.service.displayName)…"
+        }
+        if !pending.isEmpty { return "Updating \(pending.count) accounts…" }
         let stale = visible.filter { $0.connectionStatus == .stale }.count
         if stale > 0 { return stale == 1 ? "1 account out of date" : "\(stale) accounts out of date" }
         guard let lastRefresh = visible.compactMap(\.lastSuccessfulRefresh).max() else {
