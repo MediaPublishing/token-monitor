@@ -317,7 +317,7 @@ struct SettingsView: View {
             settingsToggle(
                 "Auto-use free resets",
                 description: "5 min before expiry. Uses a reset permanently.",
-                isOn: Binding(get: { automation.enabled }, set: model.setAutomaticResets)
+                isOn: Binding(get: { automation.enabled }, set: { model.setAutomaticResets($0) })
             )
             .help("Only eligible free ChatGPT and Claude resets with a known deadline. No purchases.")
         }

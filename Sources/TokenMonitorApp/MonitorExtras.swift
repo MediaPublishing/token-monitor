@@ -39,9 +39,16 @@ final class BalanceNotifier: ObservableObject {
         }
         Task {
             let center = UNUserNotificationCenter.current()
-            let authorization = await center.notificationSettings().authorizationStatus
+            // Older SDKs isolate UNNotificationSettings to the callback.
+            // Only the permission decision needs to cross back to the main actor.
+            let allowed: Bool = await withCheckedContinuation { continuation in
+                center.getNotificationSettings { settings in
+                    let status = settings.authorizationStatus
+                    continuation.resume(returning: status == .authorized || status == .provisional)
+                }
+            }
             guard limits[id.uuidString] == threshold else { return }
-            guard authorization == .authorized || authorization == .provisional else {
+            guard allowed else {
                 permissionIssue = true
                 return
             }
