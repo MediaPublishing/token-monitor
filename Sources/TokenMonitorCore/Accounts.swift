@@ -77,7 +77,9 @@ public enum AccountMigration {
             let snapshot = stored == nil ? legacySnapshots[service] : stored?.snapshot
             return MonitoredAccount(id: service.dataStoreIdentifier, service: service,
                                     name: stored?.name ?? service.displayName, isPrimary: true,
-                                    snapshot: snapshot?.service == service ? snapshot : nil)
+                                    snapshot: snapshot?.service == service ? snapshot : nil,
+                                    claudeOrganizationID: stored?.claudeOrganizationID,
+                                    claudeOrganizations: stored?.claudeOrganizations)
         }
         var seen = Set(result.map(\.id))
         for account in saved where !account.isPrimary && !seen.contains(account.id) {

@@ -113,4 +113,14 @@ struct ClaudeOrganizationTests {
         #expect(state.service(.claude).connectionStatus == .stale)
         #expect(!state.service(.claude).needsLogin)
     }
+    @Test func restoringAccountsKeepsTheChosenOrganization() {
+        var primary = MonitoredAccount.primary(for: .claude)
+        primary.claudeOrganizations = [personal, team]
+        primary.claudeOrganizationID = personal.id
+        let extra = MonitoredAccount(id: UUID(), service: .claude, name: "Work", isPrimary: false,
+                                     claudeOrganizationID: team.id, claudeOrganizations: [personal, team])
+        let restored = AccountMigration.restoring([primary, extra], legacySnapshots: [:])
+        #expect(restored.first(where: { $0.id == primary.id }) == primary)
+        #expect(restored.first(where: { $0.id == extra.id }) == extra)
+    }
 }
