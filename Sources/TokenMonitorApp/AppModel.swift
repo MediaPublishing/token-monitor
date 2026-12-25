@@ -139,6 +139,13 @@ final class AppModel: ObservableObject {
         diagnosticsDirectoryURL = snapshotDirectoryURL.appendingPathComponent("Debug", isDirectory: true)
         sessionCoordinator = SessionCoordinator(diagnosticsStore: diagnosticsStore, accounts: restoredAccounts)
         analytics.performance = diagnosticsStore.performance
+        sessionCoordinator.onClaudeOrganizationsDiscovered = { [weak self] accountID, organizations in
+            let organizations = ClaudeOrganization.sanitized(organizations)
+            guard let self, let index = self.accounts.firstIndex(where: { $0.id == accountID }),
+                  self.accounts[index].claudeOrganizations != organizations else { return }
+            self.accounts[index].claudeOrganizations = organizations
+            self.persistSnapshots()
+        }
         if canPersistAccounts {
             do {
                 try accountStore.saveAccounts(restoredAccounts)
@@ -345,7 +352,8 @@ final class AppModel: ObservableObject {
                 await MainActor.run {
                     DashboardReducer.reduce(
                         &self.dashboardState,
-                        event: .account(accountID, .refreshSucceeded(snapshot))
+                        event: .account(accountID, .refreshSucceeded(snapshot,
+                            preserveBankedResets: service != .claude || self.accounts.first(where: { $0.id == accountID })?.claudeOrganizationID == nil))
                     )
                     self.persistSnapshots()
                     self.balanceAlerts.observe(snapshot, id: accountID)
@@ -395,6 +403,7 @@ final class AppModel: ObservableObject {
         sessionCoordinator.cancelRefresh(accountID: accountID)
 
         if replacingExistingSession {
+            forgetClaudeOrganizations(for: accountID)
             balanceAlerts.clear(accountID)
             resetChecks.removeValue(forKey: accountID)?.invalidate()
             if service.supportsResetGrants { resetReminders.disconnect(accountID: accountID) }
@@ -444,6 +453,7 @@ final class AppModel: ObservableObject {
         pendingForcedRefreshes[accountID] = nil
         refreshTasks[accountID]?.cancel()
         sessionCoordinator.cancelRefresh(accountID: accountID)
+        forgetClaudeOrganizations(for: accountID)
 
         Task { @MainActor [weak self] in
             guard let self else {
@@ -476,6 +486,35 @@ final class AppModel: ObservableObject {
         if service == .openCodeGo { setOpenCodeGoEnabledWithoutRefreshing(true) }
         persistSnapshots()
         openLogin(accountID: account.id)
+    }
+
+    func setClaudeOrganization(_ organizationID: String?, for accountID: UUID) {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.service == .claude }),
+              accounts[index].claudeOrganizationID != organizationID,
+              ClaudeOrganizationChoice.resolve(chosen: organizationID,
+                  available: accounts[index].claudeOrganizations ?? []) != .notFound else { return }
+        accounts[index].claudeOrganizationID = organizationID
+        ResetAutomation.shared.forget(accountID)
+        // The old numbers belong to the previous organization; drop them before the new read.
+        if let statusIndex = dashboardState.services.firstIndex(where: { $0.accountID == accountID }) {
+            dashboardState.services[statusIndex].snapshot = nil
+        }
+        resetChecks.removeValue(forKey: accountID)?.invalidate()
+        resetReminders.disconnect(accountID: accountID)
+        persistSnapshots()
+        refreshTasks[accountID]?.cancel()
+        sessionCoordinator.setClaudeOrganizationID(organizationID, for: accountID)
+        refresh(accountID, trigger: .manual, force: true)
+    }
+
+    /// Another login can belong to other organizations, so the saved choice and list are dropped.
+    private func forgetClaudeOrganizations(for accountID: UUID) {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.service == .claude }),
+              accounts[index].claudeOrganizationID != nil || accounts[index].claudeOrganizations != nil else { return }
+        accounts[index].claudeOrganizationID = nil
+        accounts[index].claudeOrganizations = nil
+        sessionCoordinator.setClaudeOrganizationID(nil, for: accountID)
+        persistSnapshots()
     }
 
     func renameAccount(_ accountID: UUID, to name: String) {

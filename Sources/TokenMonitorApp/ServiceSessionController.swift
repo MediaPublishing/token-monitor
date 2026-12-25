@@ -35,8 +35,12 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     private let isolatedAccount: Bool
     private let diagnosticsStore: DiagnosticsStore
     private let refreshTimeout: Duration
+    private let claudeOrganizationDiscoveryTimeout: Duration
     private let backgroundWebViewFactory: (@MainActor (WKWebViewConfiguration) -> WKWebView)?
-    private let claudeUsageReader: (@MainActor (WKWebView) async throws -> String)?
+    private let claudeUsageReader: (@MainActor (WKWebView, [String: Any]) async throws -> String)?
+    private var claudeOrganizationID: String?
+    private var lastClaudeOrganizationDiscovery: Date?
+    var onClaudeOrganizationsDiscovered: (@MainActor ([ClaudeOrganization]) -> Void)?
     private lazy var browserController: ServiceLoginWindowController = makeBrowserController()
     private lazy var backgroundWebView: WKWebView = makeBackgroundWebView()
 
@@ -61,16 +65,20 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
     init(service: ServiceKind, diagnosticsStore: DiagnosticsStore, lastSnapshot: ServiceSnapshot? = nil,
          dataStore: WKWebsiteDataStore = .default(), isolatedAccount: Bool = false,
          accountID: UUID? = nil,
+         claudeOrganizationID: String? = nil,
          refreshTimeout: Duration = .seconds(75),
+         claudeOrganizationDiscoveryTimeout: Duration = .seconds(10),
          backgroundWebViewFactory: (@MainActor (WKWebViewConfiguration) -> WKWebView)? = nil,
-         claudeUsageReader: (@MainActor (WKWebView) async throws -> String)? = nil) {
+         claudeUsageReader: (@MainActor (WKWebView, [String: Any]) async throws -> String)? = nil) {
         self.service = service
         self.accountID = accountID
         self.diagnosticsStore = diagnosticsStore
         self.isolatedAccount = isolatedAccount
         self.refreshTimeout = refreshTimeout
+        self.claudeOrganizationDiscoveryTimeout = claudeOrganizationDiscoveryTimeout
         self.backgroundWebViewFactory = backgroundWebViewFactory
         self.claudeUsageReader = claudeUsageReader
+        self.claudeOrganizationID = claudeOrganizationID
         switch service {
         case .claude:
             parser = ClaudeUsageParser()
@@ -139,6 +147,13 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
         extractionScheduled = false
         loadBackgroundUsage()
         return true
+    }
+
+    func setClaudeOrganizationID(_ id: String?) {
+        cancelRefresh()
+        claudeOrganizationID = id
+        // A new choice or a new login rediscovers the organizations on the next read.
+        lastClaudeOrganizationDiscovery = nil
     }
 
     func cancelRefresh() {
@@ -438,6 +453,10 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 let snapshot = try diagnosticsStore.performance.measure(.usageParsing, provider: service, reader: diagnosticReader) {
                     try parser.parse(extract: extract, now: Date())
                 }
+                if service == .claude, claudeOrganizationID != nil {
+                    await finishClaudeUsage(from: extract, loadToken: loadToken)
+                    return
+                }
                 if service.supportsResetGrants, snapshot.bankedResets == nil,
                    BankedResetParser.isLoading(extract), index < delays.count - 1,
                    service != .chatGPT || index < 5 {
@@ -445,6 +464,11 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 }
                 await checkReset(snapshot)
                 guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
+                if service == .claude {
+                    // Runs after the reset check so it cannot use up the redemption window.
+                    await discoverClaudeOrganizations(loadToken: loadToken)
+                    guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
+                }
                 writeDebugRecord(from: extract, outcome: .success, message: nil)
                 finishRefresh(with: .success(snapshot))
                 return
@@ -465,32 +489,8 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                     if index == delays.count - 1 {
                         if let latestExtract, retryChatGPTUsageIfNeeded(latestExtract) { return }
                         if service == .claude, let latestExtract {
-                            let response: ClaudeUsageResponse?
-                            do {
-                                let payload: String
-                                if let claudeUsageReader { payload = try await claudeUsageReader(backgroundWebView) }
-                                else { payload = try await backgroundWebView.tm_evaluateJavaScript(ClaudeUsageAPI.script, asynchronous: true) }
-                                response = try JSONDecoder().decode(ClaudeUsageResponse.self, from: Data(payload.utf8))
-                            } catch is CancellationError { return }
-                            catch { response = nil }
-                            guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
-                            if let response {
-                                if var snapshot = try? response.snapshot(now: Date()) {
-                                    snapshot.bankedResets = BankedResetParser.parse(latestExtract, now: snapshot.capturedAt)
-                                    await checkReset(snapshot)
-                                    guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
-                                    writeDebugRecord(from: latestExtract, outcome: .success, message: nil, claudeUsage: response)
-                                    finishRefresh(with: .success(snapshot))
-                                    return
-                                }
-                                let unauthorized = response.outcome == .unauthorized
-                                writeDebugRecord(from: latestExtract, outcome: unauthorized ? .authRequired : .parseFailure,
-                                    message: response.failureMessage, claudeUsage: response)
-                                finishRefresh(with: .failure(unauthorized
-                                    ? UsageParseError.authRequired(response.failureMessage)
-                                    : UsageParseError.unsupportedLayout(response.failureMessage)))
-                                return
-                            }
+                            await finishClaudeUsage(from: latestExtract, loadToken: loadToken)
+                            return
                         }
                         if let latestExtract {
                             writeDebugRecord(from: latestExtract, outcome: .parseFailure, message: String(describing: parseError))
@@ -520,6 +520,68 @@ final class ServiceSessionController: NSObject, WKNavigationDelegate, WKUIDelega
                 }
             }
         }
+    }
+
+    private func readClaudeUsage(loadToken: UUID, discoveryOnly: Bool = false) async throws -> ClaudeUsageResponse {
+        let arguments: [String: Any] = [
+            "chosenOrganizationID": claudeOrganizationID.map { $0 as Any } ?? NSNull(),
+            "discoveryOnly": discoveryOnly
+        ]
+        let payload: String
+        if let claudeUsageReader { payload = try await claudeUsageReader(backgroundWebView, arguments) }
+        else {
+            payload = try await backgroundWebView.tm_evaluateJavaScript(ClaudeUsageAPI.script, asynchronous: true,
+                arguments: arguments)
+        }
+        try Task.checkCancellation()
+        guard loadToken == currentLoadToken, pendingContinuation != nil else { throw CancellationError() }
+        let response = try JSONDecoder().decode(ClaudeUsageResponse.self, from: Data(payload.utf8))
+        // A successful discovery remains useful even if the subsequent usage read failed.
+        if let organizations = response.organizations { onClaudeOrganizationsDiscovered?(organizations) }
+        return response
+    }
+
+    /// Lists the account's organizations for Settings while the page reading stays valid.
+    /// At most once an hour, and bounded, so a slow or hung request cannot turn a valid
+    /// Automatic page reading into a failure or add a request to every refresh.
+    private func discoverClaudeOrganizations(loadToken: UUID) async {
+        if let last = lastClaudeOrganizationDiscovery, Date().timeIntervalSince(last) < 3600 { return }
+        lastClaudeOrganizationDiscovery = Date()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish = OneShotResume(continuation)
+            Task { @MainActor [weak self] in
+                _ = try? await self?.readClaudeUsage(loadToken: loadToken, discoveryOnly: true)
+                finish.resume()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: claudeOrganizationDiscoveryTimeout)
+                finish.resume()
+            }
+        }
+    }
+
+    private func finishClaudeUsage(from extract: ServicePageExtract, loadToken: UUID) async {
+        let response: ClaudeUsageResponse?
+        do { response = try await readClaudeUsage(loadToken: loadToken) }
+        catch is CancellationError { return }
+        catch { response = nil }
+        guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
+        if let response, var snapshot = try? response.snapshot(now: Date()) {
+            if claudeOrganizationID == nil {
+                snapshot.bankedResets = BankedResetParser.parse(extract, now: snapshot.capturedAt)
+            }
+            await checkReset(snapshot)
+            guard !Task.isCancelled, loadToken == currentLoadToken, pendingContinuation != nil else { return }
+            writeDebugRecord(from: extract, outcome: .success, message: nil, claudeUsage: response)
+            finishRefresh(with: .success(snapshot))
+            return
+        }
+        let message = response?.failureMessage ?? "Claude usage layout could not be parsed"
+        let unauthorized = response?.outcome == .unauthorized
+        writeDebugRecord(from: extract, outcome: unauthorized ? .authRequired : .parseFailure,
+            message: message, claudeUsage: response)
+        finishRefresh(with: .failure(unauthorized
+            ? UsageParseError.authRequired(message) : UsageParseError.unsupportedLayout(message)))
     }
 
     private func evaluateCurrentPage() async throws -> ServicePageExtract {
@@ -816,7 +878,8 @@ private extension WKHTTPCookieStore {
 
 @MainActor
 private extension WKWebView {
-    func tm_evaluateJavaScript(_ script: String, asynchronous: Bool = false) async throws -> String {
+    func tm_evaluateJavaScript(_ script: String, asynchronous: Bool = false,
+                               arguments: [String: Any] = [:]) async throws -> String {
         let result = PageJavaScriptResult()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -832,7 +895,7 @@ private extension WKWebView {
                     else { result.finish(.failure(SessionControllerError.invalidPayload)) }
                 }
                 if asynchronous {
-                    callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { outcome in
+                    callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { outcome in
                         switch outcome {
                         case let .success(value): complete(value, nil)
                         case let .failure(error): complete(nil, error)
@@ -1080,5 +1143,20 @@ func extractionScript(for service: ServiceKind, navigate: Bool = false, retry: B
           });
         })();
         """
+    }
+}
+
+/// Resumes a continuation once, whichever of several main-actor tasks finishes first.
+@MainActor
+private final class OneShotResume {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume() {
+        continuation?.resume()
+        continuation = nil
     }
 }

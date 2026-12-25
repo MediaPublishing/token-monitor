@@ -149,14 +149,25 @@ struct SettingsView: View {
         settingsCard("Providers", spacing: compact ? 1 : 4, visibilityHeading: true) {
             ForEach([ServiceKind.chatGPT, .claude, .gemini, .grok, .openCodeGo], id: \.self) { service in
                 ForEach(Array(model.providerSettingsServices(for: service).enumerated()), id: \.element.accountID) { index, status in
+                    let account = model.accounts.first(where: { $0.id == status.accountID })
                     HStack(spacing: 8) {
                         ProviderLogoView(service: service)
                         Button {
                             model.openLogin(accountID: status.accountID)
                         } label: {
-                            Text(status.accountName)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(status.accountName)
+                                if service == .claude, let chosen = account?.claudeOrganizationID {
+                                    let name = account?.claudeOrganizations?.first(where: {
+                                       $0.id.caseInsensitiveCompare(chosen) == .orderedSame
+                                    })?.name ?? "Selected organization unavailable"
+                                    Text(name)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
                         .help("\(service.displayName): \(status.accountName)")
@@ -184,6 +195,24 @@ struct SettingsView: View {
                             .help(visible ? model.menuBarPositionDescription(for: status.accountID) + ". Click to show or hide; the account stays connected." : "Show the account in the overview first.")
                         Menu {
                             Button("Connect / Reconnect") { model.openLogin(accountID: status.accountID) }
+                            // A saved choice keeps the menu, so Automatic stays reachable
+                            // when the organization list later shrinks.
+                            if service == .claude, let current = account,
+                               (current.claudeOrganizations?.count ?? 0) >= 2 || current.claudeOrganizationID != nil {
+                                let organizations = current.claudeOrganizations ?? []
+                                Menu("Organization") {
+                                    Toggle("Automatic (active in Claude)", isOn: Binding(
+                                        get: { account?.claudeOrganizationID == nil },
+                                        set: { _ in model.setClaudeOrganization(nil, for: status.accountID) }
+                                    ))
+                                    ForEach(organizations, id: \.id) { organization in
+                                        Toggle(organization.name, isOn: Binding(
+                                            get: { account?.claudeOrganizationID?.caseInsensitiveCompare(organization.id) == .orderedSame },
+                                            set: { _ in model.setClaudeOrganization(organization.id, for: status.accountID) }
+                                        ))
+                                    }
+                                }
+                            }
                             BalanceMenu(notifier: model.balanceAlerts, id: status.accountID,
                                         openSettings: model.resetReminders.openNotificationSettings)
                             Button("Rename...") {

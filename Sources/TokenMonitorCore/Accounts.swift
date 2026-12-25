@@ -6,13 +6,18 @@ public struct MonitoredAccount: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public let isPrimary: Bool
     public var snapshot: ServiceSnapshot?
+    public var claudeOrganizationID: String?
+    public var claudeOrganizations: [ClaudeOrganization]?
 
-    public init(id: UUID, service: ServiceKind, name: String, isPrimary: Bool, snapshot: ServiceSnapshot? = nil) {
+    public init(id: UUID, service: ServiceKind, name: String, isPrimary: Bool, snapshot: ServiceSnapshot? = nil,
+                claudeOrganizationID: String? = nil, claudeOrganizations: [ClaudeOrganization]? = nil) {
         self.id = id
         self.service = service
         self.name = name
         self.isPrimary = isPrimary
         self.snapshot = snapshot
+        self.claudeOrganizationID = claudeOrganizationID
+        self.claudeOrganizations = claudeOrganizations
     }
 
     public static func primary(for service: ServiceKind) -> MonitoredAccount {
@@ -72,7 +77,9 @@ public enum AccountMigration {
             let snapshot = stored == nil ? legacySnapshots[service] : stored?.snapshot
             return MonitoredAccount(id: service.dataStoreIdentifier, service: service,
                                     name: stored?.name ?? service.displayName, isPrimary: true,
-                                    snapshot: snapshot?.service == service ? snapshot : nil)
+                                    snapshot: snapshot?.service == service ? snapshot : nil,
+                                    claudeOrganizationID: stored?.claudeOrganizationID,
+                                    claudeOrganizations: stored?.claudeOrganizations)
         }
         var seen = Set(result.map(\.id))
         for account in saved where !account.isPrimary && !seen.contains(account.id) {

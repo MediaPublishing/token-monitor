@@ -3,7 +3,7 @@ import Foundation
 public struct ClaudeUsageResponse: Codable, Equatable, Sendable {
     public enum Outcome: String, Codable, Sendable {
         case available, notReported, unauthorized, forbidden, challenge, rateLimited
-        case ambiguousWorkspace, noWorkspace, invalidResponse, networkFailure, timedOut, untrustedOrigin
+        case ambiguousWorkspace, noWorkspace, organizationNotFound, invalidResponse, networkFailure, timedOut, untrustedOrigin
     }
     public enum Stage: String, Codable, Sendable { case origin, organizations, usage }
     public enum Scope: String, Codable, Sendable {
@@ -28,6 +28,7 @@ public struct ClaudeUsageResponse: Codable, Equatable, Sendable {
     public let httpStatus: Int?
     public let confirmedEmpty: Bool?
     public let windows: [Window]?
+    public let organizations: [ClaudeOrganization]?
 
     public func snapshot(now: Date) throws -> ServiceSnapshot {
         guard stage == .usage, httpStatus == 200 else { throw invalidLayout }
@@ -68,6 +69,7 @@ public struct ClaudeUsageResponse: Codable, Equatable, Sendable {
         case .rateLimited: "Claude usage temporarily rate-limited (HTTP 429)"
         case .ambiguousWorkspace: "Claude workspace could not be selected safely"
         case .noWorkspace: "No Claude chat workspace was reported"
+        case .organizationNotFound: "Selected Claude organization is no longer available. Choose another in Settings."
         case .timedOut: "Claude usage request timed out"
         case .networkFailure: "Claude usage request failed"
         case .untrustedOrigin: "Claude usage page did not reach a trusted origin"

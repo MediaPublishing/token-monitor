@@ -5,11 +5,13 @@ import WebKit
 @MainActor
 final class SessionCoordinator {
     private var controllers: [UUID: ServiceSessionController]
+    var onClaudeOrganizationsDiscovered: (@MainActor (UUID, [ClaudeOrganization]) -> Void)?
 
     init(diagnosticsStore: DiagnosticsStore, accounts: [MonitoredAccount]) {
         controllers = Dictionary(uniqueKeysWithValues: accounts.map { account in
             (account.id, Self.makeController(for: account, diagnosticsStore: diagnosticsStore))
         })
+        for account in accounts { observeOrganizations(for: account.id) }
     }
 
     private static func makeController(for account: MonitoredAccount, diagnosticsStore: DiagnosticsStore) -> ServiceSessionController {
@@ -17,11 +19,23 @@ final class SessionCoordinator {
         let dataStore = isolated ? WKWebsiteDataStore(forIdentifier: account.id) : WKWebsiteDataStore.default()
         return ServiceSessionController(service: account.service, diagnosticsStore: diagnosticsStore,
                                         lastSnapshot: account.snapshot, dataStore: dataStore,
-                                        isolatedAccount: isolated, accountID: account.id)
+                                        isolatedAccount: isolated, accountID: account.id,
+                                        claudeOrganizationID: account.claudeOrganizationID)
     }
 
     func add(_ account: MonitoredAccount, diagnosticsStore: DiagnosticsStore) {
         controllers[account.id] = Self.makeController(for: account, diagnosticsStore: diagnosticsStore)
+        observeOrganizations(for: account.id)
+    }
+
+    private func observeOrganizations(for accountID: UUID) {
+        controllers[accountID]?.onClaudeOrganizationsDiscovered = { [weak self] organizations in
+            self?.onClaudeOrganizationsDiscovered?(accountID, organizations)
+        }
+    }
+
+    func setClaudeOrganizationID(_ id: String?, for accountID: UUID) {
+        controllers[accountID]?.setClaudeOrganizationID(id)
     }
 
     func remove(_ accountID: UUID) async {
