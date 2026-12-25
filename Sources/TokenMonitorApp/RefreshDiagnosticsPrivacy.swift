@@ -40,6 +40,7 @@ struct RefreshPageDiagnostics: Codable, Equatable, Sendable {
             case .openCodeGo: hosts = ["opencode.ai", "www.opencode.ai"]
             case .gemini: hosts = ["gemini.google.com"]
             case .grok: hosts = ["grok.com"]
+            case .antigravity: hosts = []
             }
             let path = url.path.lowercased()
             if !hosts.contains(host) { page = .external }
@@ -64,7 +65,7 @@ struct RefreshPageDiagnostics: Codable, Equatable, Sendable {
             labels = [(.session, ["current session", "aktuelle sitzung", "sitzung"]),
                       (.weekly, ["all models", "alle modelle", "this week", "diese woche"]),
                       (.modelSpecific, ["fable", "fable this week", "fable diese woche", "sonnet only", "nur sonnet", "claude design"])]
-        case .chatGPT, .gemini, .grok:
+        case .chatGPT, .gemini, .grok, .antigravity:
             labels = [(.session, ["5 hour usage limit", "5-hour usage limit", "5-hour limit", "5-stunden-nutzungslimit"]),
                       (.weekly, ["weekly usage limit", "weekly limit", "wöchentliches nutzungslimit", "wöchentliches limit"])]
         case .openCodeGo:

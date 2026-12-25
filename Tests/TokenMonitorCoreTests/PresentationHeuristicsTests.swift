@@ -24,7 +24,7 @@ struct PresentationHeuristicsTests {
             .claude: claudeSnapshot
         ])
 
-        #expect(state.services.map(\.service) == [.claude, .chatGPT, .openCodeGo, .gemini, .grok])
+        #expect(state.services.map(\.service) == [.claude, .chatGPT, .openCodeGo, .gemini, .grok, .antigravity])
     }
 
     @Test func capacityScoreUsesMostConstrainedMetricForClaude() {
@@ -135,7 +135,7 @@ struct PresentationHeuristicsTests {
     func observedMenuLimitsDoNotBorrowValuesFromAnotherScope(service: ServiceKind) {
         let keys: (session: String, total: String)
         switch service {
-        case .chatGPT, .gemini, .grok: keys = ("five-hour-limit", "weekly-limit")
+        case .chatGPT, .gemini, .grok, .antigravity: keys = ("five-hour-limit", "weekly-limit")
         case .claude: keys = ("current-session", "weekly-all-models")
         case .openCodeGo: keys = ("rolling-usage", "weekly-usage")
         }
